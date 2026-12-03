@@ -40,7 +40,7 @@ public abstract class AbstractLambdaTask extends Task {
     @Schema(
         title = "Lambda Cloud API base URL",
         description = """
-            Base URL for the Lambda Cloud REST API v1. Override only when targeting a mock or custom endpoint.
+            Base URL for the Lambda Cloud REST API v1. Only https URLs on lambda.ai are accepted.
             """
     )
     private Property<String> apiUrl = Property.ofValue(LambdaClient.DEFAULT_API_URL);

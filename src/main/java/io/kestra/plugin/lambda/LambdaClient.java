@@ -29,6 +29,9 @@ import java.util.Map;
 public class LambdaClient implements Closeable {
     public static final String DEFAULT_API_URL = "https://cloud.lambda.ai/api/v1";
 
+    /** JVM property (set by the Kestra operator, not by flows) that lifts the apiUrl restriction, for mocks and tests. */
+    static final String ALLOW_CUSTOM_API_URL_PROPERTY = "io.kestra.plugin.lambda.allowCustomApiUrl";
+
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
 
     private final HttpClient httpClient;
@@ -41,12 +44,37 @@ public class LambdaClient implements Closeable {
         }
         String normalizedBase = (apiUrl == null || apiUrl.isBlank() ? DEFAULT_API_URL : apiUrl.trim())
             .replaceAll("/+$", "");
+        validateApiUrl(normalizedBase, Boolean.getBoolean(ALLOW_CUSTOM_API_URL_PROPERTY));
         this.baseUrl = normalizedBase;
         this.apiKey = apiKey;
         this.httpClient = HttpClient.builder()
             .runContext(runContext)
             .configuration(HttpConfiguration.builder().build())
             .build();
+    }
+
+    /**
+     * The API key is sent to apiUrl, and flows can set it: only https on lambda.ai is accepted
+     * unless the operator opts in with {@link #ALLOW_CUSTOM_API_URL_PROPERTY}.
+     */
+    static void validateApiUrl(String apiUrl, boolean allowCustom) {
+        if (allowCustom) {
+            return;
+        }
+        URI uri;
+        try {
+            uri = URI.create(apiUrl);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("Lambda Cloud apiUrl is not a valid URL");
+        }
+        String host = uri.getHost();
+        boolean ok = "https".equalsIgnoreCase(uri.getScheme())
+            && uri.getUserInfo() == null
+            && host != null
+            && (host.equalsIgnoreCase("lambda.ai") || host.toLowerCase().endsWith(".lambda.ai"));
+        if (!ok) {
+            throw new IllegalArgumentException("Lambda Cloud apiUrl must be an https URL on lambda.ai (default " + DEFAULT_API_URL + ")");
+        }
     }
 
     public List<String> launchInstance(LaunchRequest request) throws IOException, HttpClientException, IllegalVariableEvaluationException {

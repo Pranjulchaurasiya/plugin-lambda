@@ -31,6 +31,16 @@ class LambdaResourcesAndTriggerTest {
 
     private String apiUrl;
 
+    @org.junit.jupiter.api.BeforeAll
+    static void allowMockApiUrl() {
+        System.setProperty("io.kestra.plugin.lambda.allowCustomApiUrl", "true");
+    }
+
+    @org.junit.jupiter.api.AfterAll
+    static void restoreApiUrlPolicy() {
+        System.clearProperty("io.kestra.plugin.lambda.allowCustomApiUrl");
+    }
+
     @BeforeEach
     void setUp(WireMockRuntimeInfo wmRuntimeInfo) {
         this.apiUrl = wmRuntimeInfo.getHttpBaseUrl() + "/api/v1";
@@ -371,35 +381,27 @@ class LambdaResourcesAndTriggerTest {
     }
 
     @Test
-    void testSshKeyBlankPublicKeyOmittedAndMissingDataRejected() throws Exception {
-        stubFor(post(urlEqualTo("/api/v1/ssh-keys"))
-            .withRequestBody(notMatching(".*\"public_key\".*"))
-            .willReturn(aResponse()
-                .withStatus(200)
-                .withHeader("Content-Type", "application/json")
-                .withBody("""
-                    {
-                      "data": {
-                        "id": "key-gen",
-                        "name": "gen-key",
-                        "public_key": "ssh-ed25519 GEN...",
-                        "private_key": "-----BEGIN PRIVATE KEY-----GEN"
-                      }
-                    }
-                    """)));
-
+    void testSshKeyBlankPublicKeyRejectedAndMissingDataRejected() throws Exception {
         var runContext = runContextFactory.of();
-        var created = io.kestra.plugin.lambda.sshkeys.Create.builder()
+        assertThrows(IllegalArgumentException.class, () -> io.kestra.plugin.lambda.sshkeys.Create.builder()
             .id("create_gen_key")
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("gen-key"))
             .publicKey(Property.ofValue("   "))
             .build()
-            .run(runContext);
-        assertThat(created.getId(), is("key-gen"));
-        assertThat(created.getPrivateKey(), is("-----BEGIN PRIVATE KEY-----GEN"));
-        assertThat(created.toString(), not(containsString("BEGIN PRIVATE KEY")));
+            .run(runContext));
+        assertThat(
+            java.util.Arrays.stream(io.kestra.plugin.lambda.sshkeys.Create.Output.class.getDeclaredFields())
+                .noneMatch(f -> f.getName().equals("privateKey")),
+            is(true)
+        );
+
+        assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("http://169.254.169.254/latest", false));
+        assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("http://localhost:8080/api/v1", false));
+        assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("https://cloud.lambda.ai.evil.example/api/v1", false));
+        assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("https://user@cloud.lambda.ai/api/v1", false));
+        LambdaClient.validateApiUrl(LambdaClient.DEFAULT_API_URL, false);
 
         stubFor(post(urlEqualTo("/api/v1/filesystems"))
             .willReturn(aResponse()

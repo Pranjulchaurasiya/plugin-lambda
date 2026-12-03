@@ -27,6 +27,16 @@ class LambdaInstancesTest {
 
     private String apiUrl;
 
+    @org.junit.jupiter.api.BeforeAll
+    static void allowMockApiUrl() {
+        System.setProperty("io.kestra.plugin.lambda.allowCustomApiUrl", "true");
+    }
+
+    @org.junit.jupiter.api.AfterAll
+    static void restoreApiUrlPolicy() {
+        System.clearProperty("io.kestra.plugin.lambda.allowCustomApiUrl");
+    }
+
     @BeforeEach
     void setUp(WireMockRuntimeInfo wmRuntimeInfo) {
         this.apiUrl = wmRuntimeInfo.getHttpBaseUrl() + "/api/v1";
@@ -241,12 +251,6 @@ class LambdaInstancesTest {
             .build();
         assertThat(sshKey.toString(), not(containsString("BEGIN PRIVATE KEY")));
 
-        var sshKeyOutput = io.kestra.plugin.lambda.sshkeys.Create.Output.builder()
-            .id("k1")
-            .name("ci")
-            .privateKey("-----BEGIN PRIVATE KEY-----SECRET")
-            .build();
-        assertThat(sshKeyOutput.toString(), not(containsString("BEGIN PRIVATE KEY")));
     }
 
     @Test

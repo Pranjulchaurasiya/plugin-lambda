@@ -27,7 +27,7 @@ import lombok.experimental.SuperBuilder;
 @Schema(
     title = "Create or register a Lambda GPU Cloud SSH key",
     description = """
-        Registers an existing OpenSSH public key or generates a new SSH key pair when `publicKey` is omitted.
+        Registers an existing OpenSSH public key. Generate the key pair outside Kestra and keep the private key in your own secret store: the task never returns a private key.
         """
 )
 @Plugin(
@@ -60,11 +60,12 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
     )
     private Property<String> name;
 
-    @PluginProperty(group = "advanced")
+    @NotNull
+    @PluginProperty(group = "main")
     @Schema(
         title = "OpenSSH public key",
         description = """
-            Optional OpenSSH public key string. Leave empty to let Lambda generate a new key pair.
+            OpenSSH public key string to register.
             """
     )
     private Property<String> publicKey;
@@ -75,8 +76,8 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
         String renderedPublicKey = this.publicKey != null
             ? runContext.render(this.publicKey).as(String.class).orElse(null)
             : null;
-        if (renderedPublicKey != null && renderedPublicKey.isBlank()) {
-            renderedPublicKey = null;
+        if (renderedPublicKey == null || renderedPublicKey.isBlank()) {
+            throw new IllegalArgumentException("publicKey is required: generated private keys are not returned as task outputs");
         }
 
         try (LambdaClient client = createClient(runContext)) {
@@ -91,7 +92,6 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
                 .id(created.getId())
                 .name(created.getName())
                 .publicKey(created.getPublicKey())
-                .privateKey(created.getPrivateKey())
                 .build();
         }
     }
@@ -109,10 +109,5 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
 
         @Schema(title = "OpenSSH public key")
         private final String publicKey;
-
-        @ToString.Exclude
-        @EqualsAndHashCode.Exclude
-        @Schema(title = "Generated private key (populated only when `publicKey` was omitted)")
-        private final String privateKey;
     }
 }
