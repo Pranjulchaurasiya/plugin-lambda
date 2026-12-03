@@ -84,6 +84,7 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
         title = "Lambda Cloud API key",
         description = """
             The API key used to authenticate against the Lambda GPU Cloud REST API.
+            Store it as a secret and reference it with `{{ secret('LAMBDA_API_KEY') }}`.
             """
     )
     private Property<String> apiKey;
@@ -189,7 +190,7 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
         return Optional.of(execution);
     }
 
-    // Length-prefixed so that different (flowId, triggerId, instanceType) tuples can never produce the same key
+    // Length-prefixed so different (flowId, triggerId, instanceType) never share a key
     static String watermarkKey(String flowId, String triggerId, String instanceType) {
         return "lambda_capacity_"
             + flowId.length() + "_" + flowId + "_"
@@ -197,7 +198,7 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
             + instanceType.length() + "_" + instanceType;
     }
 
-    // KV failures propagate so the poll fails and is retried, instead of re-firing on an assumed empty state
+    // KV errors propagate so the poll is retried instead of re-firing
     private static Set<String> readWatermark(KVStore kv, String key) throws Exception {
         var value = kv.getValue(key);
         if (value.isEmpty() || value.get().value() == null) {

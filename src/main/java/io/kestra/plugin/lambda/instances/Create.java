@@ -24,6 +24,8 @@ import org.slf4j.Logger;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -173,6 +175,11 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
     @EqualsAndHashCode.Exclude
     private final AtomicBoolean isKilled = new AtomicBoolean(false);
 
+    @Getter(AccessLevel.NONE)
+    @ToString.Exclude
+    @EqualsAndHashCode.Exclude
+    private final CompletableFuture<Boolean> killTermination = new CompletableFuture<>();
+
     @Override
     public Output run(RunContext runContext) throws Exception {
         var rInstanceType = renderRequired(runContext, this.instanceType, "instanceType");
@@ -210,10 +217,10 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
                 return Output.builder().instanceIds(instanceIds).build();
             }
 
-            killable.set(() -> terminateQuietly(client, instanceIds, logger));
+            killable.set(() -> killTermination.complete(terminateQuietly(client, instanceIds, logger)));
             if (isKilled.get()) {
-                terminateQuietly(client, instanceIds, logger);
-                throw new IllegalStateException("Task was killed; terminated launched instance(s) " + instanceIds);
+                var terminated = terminateQuietly(client, instanceIds, logger);
+                throw new IllegalStateException("Task was killed after launching Lambda instance(s) " + instanceIds + "; " + cleanupOutcome(terminated));
             }
 
             var primaryId = instanceIds.getFirst();
@@ -229,11 +236,11 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
                     .ip(instance != null ? instance.getIp() : null)
                     .build();
             } catch (Exception e) {
-                if (!isKilled.get()) {
-                    terminateQuietly(client, instanceIds, logger);
-                }
+                var terminated = isKilled.get()
+                    ? killTermination.completeOnTimeout(false, 30, TimeUnit.SECONDS).join()
+                    : terminateQuietly(client, instanceIds, logger);
                 throw new IllegalStateException(
-                    "Failed after launching Lambda instance(s) " + instanceIds + "; they were terminated: " + e.getMessage(), e
+                    "Failed after launching Lambda instance(s) " + instanceIds + "; " + cleanupOutcome(terminated) + ": " + e.getMessage(), e
                 );
             } finally {
                 killable.set(null);
@@ -268,13 +275,19 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
         return instance;
     }
 
-    private static void terminateQuietly(LambdaClient client, List<String> instanceIds, Logger logger) {
+    private static boolean terminateQuietly(LambdaClient client, List<String> instanceIds, Logger logger) {
         try {
             client.terminateInstances(instanceIds);
             logger.warn("Terminated Lambda instance(s) {} after a failed or killed launch", instanceIds);
+            return true;
         } catch (Exception e) {
             logger.error("Could not terminate Lambda instance(s) {}; terminate them manually: {}", instanceIds, e.getMessage(), e);
+            return false;
         }
+    }
+
+    private static String cleanupOutcome(boolean terminated) {
+        return terminated ? "they were terminated" : "termination failed, terminate them manually";
     }
 
     @Override

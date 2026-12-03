@@ -26,8 +26,7 @@ import java.util.Optional;
 public class LambdaClient implements Closeable {
     public static final String DEFAULT_API_URL = "https://cloud.lambda.ai/api/v1";
 
-    // Plugin configuration key (kestra.plugins.configurations, set by the operator, never by flows)
-    // that lifts the apiUrl restriction, for mocks and tests
+    // Operator-only plugin configuration that lifts the apiUrl restriction (mocks and tests)
     static final String ALLOW_CUSTOM_API_URL_CONFIG = "allowCustomApiUrl";
 
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
@@ -54,8 +53,7 @@ public class LambdaClient implements Closeable {
             .build();
     }
 
-    // The API key is sent to apiUrl and flows can set it, so only https on lambda.ai is accepted
-    // unless the operator opts in with the allowCustomApiUrl plugin configuration.
+    // Flows can set apiUrl and the API key is sent there, so only https on lambda.ai is allowed
     static void validateApiUrl(String apiUrl, boolean allowCustom) {
         if (allowCustom) {
             return;
@@ -95,7 +93,7 @@ public class LambdaClient implements Closeable {
         return MAPPER.treeToValue(data, Instance.class);
     }
 
-    // Like getInstance, but an instance that is not (yet) visible returns empty instead of failing
+    // Empty instead of failing when the instance is not visible yet
     public Optional<Instance> findInstance(String instanceId) throws IOException, HttpClientException, IllegalVariableEvaluationException {
         try {
             return Optional.of(getInstance(instanceId));
@@ -135,8 +133,7 @@ public class LambdaClient implements Closeable {
         return MAPPER.convertValue(data, new TypeReference<>() {});
     }
 
-    // Paths follow the Lambda Cloud OpenAPI spec (v1.10.0): GET/POST /filesystems and DELETE /filesystems/{id}.
-    // The hyphenated GET /file-systems is deprecated there in favor of GET /filesystems.
+    // OpenAPI v1.10.0 uses /filesystems for all three; GET /file-systems is deprecated
     public Filesystem createFilesystem(CreateFilesystemRequest request) throws IOException, HttpClientException, IllegalVariableEvaluationException {
         var data = executeJson("POST", "/filesystems", request).path("data");
         if (data.isMissingNode() || data.isNull()) {

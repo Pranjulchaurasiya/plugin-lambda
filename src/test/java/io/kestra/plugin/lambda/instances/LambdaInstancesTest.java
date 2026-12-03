@@ -20,6 +20,10 @@ import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -447,11 +451,11 @@ class LambdaInstancesTest {
             .waitTimeout(Property.ofValue(Duration.ofSeconds(30)))
             .build();
 
-        var result = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
+        var result = CompletableFuture.supplyAsync(() -> {
             try {
                 return runTask(task);
             } catch (Exception e) {
-                throw new java.util.concurrent.CompletionException(e);
+                throw new CompletionException(e);
             }
         });
 
@@ -462,7 +466,7 @@ class LambdaInstancesTest {
         );
         task.kill();
 
-        var ex = assertThrows(java.util.concurrent.ExecutionException.class, () -> result.get(10, java.util.concurrent.TimeUnit.SECONDS));
+        var ex = assertThrows(ExecutionException.class, () -> result.get(10, TimeUnit.SECONDS));
         assertThat(ex.getCause().getMessage(), containsString("killed"));
         verify(1, postRequestedFor(urlEqualTo("/api/v1/instance-operations/terminate"))
             .withRequestBody(equalToJson("{\"instance_ids\": [\"inst-kill\"]}")));
@@ -499,5 +503,34 @@ class LambdaInstancesTest {
             .quantity(Property.ofValue(9))
             .build()));
         assertThat(ex.getMessage(), containsString("quantity"));
+    }
+
+    @Test
+    void testCreateReportsFailedTermination() {
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/launch"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"instance_ids\": [\"inst-stuck\"]}}")));
+        stubFor(get(urlEqualTo("/api/v1/instances/inst-stuck"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"id\": \"inst-stuck\", \"status\": \"terminated\"}}")));
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/terminate"))
+            .willReturn(aResponse().withStatus(500).withBody("{\"error\": {\"message\": \"boom\"}}")));
+
+        var ex = assertThrows(IllegalStateException.class, () -> runTask(Create.builder()
+            .id("launch_stuck_" + IdUtils.create())
+            .type(Create.class.getName())
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .region(Property.ofValue("us-west-1"))
+            .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
+            .waitForStatus(Property.ofValue("active"))
+            .build()));
+        assertThat(ex.getMessage(), containsString("termination failed, terminate them manually"));
+        assertThat(ex.getMessage(), not(containsString("they were terminated")));
     }
 }
