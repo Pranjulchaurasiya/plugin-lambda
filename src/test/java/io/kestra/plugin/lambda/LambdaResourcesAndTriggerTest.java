@@ -7,6 +7,9 @@ import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.conditions.ConditionContext;
 import io.kestra.core.models.flows.Flow;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.Output;
+import io.kestra.core.models.tasks.RunnableTask;
+import io.kestra.core.models.tasks.Task;
 import io.kestra.core.models.triggers.TriggerContext;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.utils.IdUtils;
@@ -17,6 +20,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -32,19 +36,13 @@ class LambdaResourcesAndTriggerTest {
 
     private String apiUrl;
 
-    @org.junit.jupiter.api.BeforeAll
-    static void allowMockApiUrl() {
-        System.setProperty("io.kestra.plugin.lambda.allowCustomApiUrl", "true");
-    }
-
-    @org.junit.jupiter.api.AfterAll
-    static void restoreApiUrlPolicy() {
-        System.clearProperty("io.kestra.plugin.lambda.allowCustomApiUrl");
-    }
-
     @BeforeEach
     void setUp(WireMockRuntimeInfo wmRuntimeInfo) {
         this.apiUrl = wmRuntimeInfo.getHttpBaseUrl() + "/api/v1";
+    }
+
+    private <T extends Task & RunnableTask<O>, O extends Output> O runTask(T task) throws Exception {
+        return task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
     }
 
     @Test
@@ -80,34 +78,33 @@ class LambdaResourcesAndTriggerTest {
         stubFor(delete(urlEqualTo("/api/v1/filesystems/fs-123"))
             .willReturn(aResponse().withStatus(200).withBody("{}")));
 
-        var runContext = runContextFactory.of();
 
-        var created = io.kestra.plugin.lambda.volumes.Create.builder()
+        var created = runTask(io.kestra.plugin.lambda.volumes.Create.builder()
             .id("create_fs_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.volumes.Create.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("shared-datasets"))
             .region(Property.ofValue("us-west-1"))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(created.getId(), is("fs-123"));
         assertThat(created.getFilesystem().getMountPoint(), is("/lambda/nfs/shared-datasets"));
 
-        var listed = io.kestra.plugin.lambda.volumes.List.builder()
+        var listed = runTask(io.kestra.plugin.lambda.volumes.List.builder()
             .id("list_fs_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.volumes.List.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(listed.getSize(), is(1));
 
-        io.kestra.plugin.lambda.volumes.Delete.builder()
+        runTask(io.kestra.plugin.lambda.volumes.Delete.builder()
             .id("del_fs_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.volumes.Delete.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .filesystemId(Property.ofValue("fs-123"))
-            .build()
-            .run(runContext);
+            .build());
         verify(deleteRequestedFor(urlEqualTo("/api/v1/filesystems/fs-123")));
     }
 
@@ -142,33 +139,32 @@ class LambdaResourcesAndTriggerTest {
         stubFor(delete(urlEqualTo("/api/v1/ssh-keys/key-1"))
             .willReturn(aResponse().withStatus(200).withBody("{}")));
 
-        var runContext = runContextFactory.of();
 
-        var created = io.kestra.plugin.lambda.sshkeys.Create.builder()
+        var created = runTask(io.kestra.plugin.lambda.sshkeys.Create.builder()
             .id("create_key_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.sshkeys.Create.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("ci-key"))
             .publicKey(Property.ofValue("ssh-ed25519 AAAA..."))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(created.getId(), is("key-1"));
 
-        var listed = io.kestra.plugin.lambda.sshkeys.List.builder()
+        var listed = runTask(io.kestra.plugin.lambda.sshkeys.List.builder()
             .id("list_keys_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.sshkeys.List.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(listed.getSize(), is(1));
 
-        io.kestra.plugin.lambda.sshkeys.Delete.builder()
+        runTask(io.kestra.plugin.lambda.sshkeys.Delete.builder()
             .id("del_key_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.sshkeys.Delete.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .sshKeyId(Property.ofValue("key-1"))
-            .build()
-            .run(runContext);
+            .build());
         verify(deleteRequestedFor(urlEqualTo("/api/v1/ssh-keys/key-1")));
     }
 
@@ -204,24 +200,23 @@ class LambdaResourcesAndTriggerTest {
                     }
                     """)));
 
-        var runContext = runContextFactory.of();
 
-        var allOut = io.kestra.plugin.lambda.gpu.List.builder()
+        var allOut = runTask(io.kestra.plugin.lambda.gpu.List.builder()
             .id("all_gpus_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.gpu.List.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .onlyAvailable(Property.ofValue(false))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(allOut.getSize(), is(2));
 
-        var availableOut = io.kestra.plugin.lambda.gpu.List.builder()
+        var availableOut = runTask(io.kestra.plugin.lambda.gpu.List.builder()
             .id("avail_gpus_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.gpu.List.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .onlyAvailable(Property.ofValue(true))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(availableOut.getSize(), is(1));
         assertThat(availableOut.getInstanceTypes().getFirst().getInstanceType().getName(), is("gpu_1x_h100_pcie"));
     }
@@ -382,42 +377,42 @@ class LambdaResourcesAndTriggerTest {
     }
 
     @Test
-    void testSshKeyBlankPublicKeyRejectedAndMissingDataRejected() throws Exception {
-        var runContext = runContextFactory.of();
-        assertThrows(IllegalArgumentException.class, () -> io.kestra.plugin.lambda.sshkeys.Create.builder()
+    void testSshKeyBlankPublicKeyRejected() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> runTask(io.kestra.plugin.lambda.sshkeys.Create.builder()
             .id("create_gen_key_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.sshkeys.Create.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("gen-key"))
             .publicKey(Property.ofValue("   "))
-            .build()
-            .run(runContext));
-        assertThat(
-            java.util.Arrays.stream(io.kestra.plugin.lambda.sshkeys.Create.Output.class.getDeclaredFields())
-                .noneMatch(f -> f.getName().equals("privateKey")),
-            is(true)
-        );
+            .build()));
+    }
 
+    @Test
+    void testApiUrlOutsideLambdaRejected() {
         assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("http://169.254.169.254/latest", false));
         assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("http://localhost:8080/api/v1", false));
         assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("https://cloud.lambda.ai.evil.example/api/v1", false));
         assertThrows(IllegalArgumentException.class, () -> LambdaClient.validateApiUrl("https://user@cloud.lambda.ai/api/v1", false));
         LambdaClient.validateApiUrl(LambdaClient.DEFAULT_API_URL, false);
+    }
 
+    @Test
+    void testVolumeCreateMissingDataRejected() {
         stubFor(post(urlEqualTo("/api/v1/filesystems"))
             .willReturn(aResponse()
                 .withStatus(200)
                 .withHeader("Content-Type", "application/json")
                 .withBody("{}")));
 
-        assertThrows(IllegalStateException.class, () -> io.kestra.plugin.lambda.volumes.Create.builder()
+        assertThrows(IllegalStateException.class, () -> runTask(io.kestra.plugin.lambda.volumes.Create.builder()
             .id("create_fs_empty_" + IdUtils.create())
+            .type(io.kestra.plugin.lambda.volumes.Create.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("fs"))
             .region(Property.ofValue("us-west-1"))
-            .build()
-            .run(runContext));
+            .build()));
     }
 
     @Test

@@ -194,12 +194,6 @@ public final class LambdaModels {
         @Schema(title = "OpenSSH public key")
         @JsonProperty("public_key")
         private final String publicKey;
-
-        @ToString.Exclude
-        @EqualsAndHashCode.Exclude
-        @Schema(title = "Generated private key (only returned when Lambda generates a key pair)")
-        @JsonProperty("private_key")
-        private final String privateKey;
     }
 
     @Getter

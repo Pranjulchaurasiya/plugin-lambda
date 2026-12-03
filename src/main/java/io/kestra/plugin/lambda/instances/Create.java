@@ -11,8 +11,6 @@ import io.kestra.plugin.lambda.LambdaClient;
 import io.kestra.plugin.lambda.models.LambdaModels.Instance;
 import io.kestra.plugin.lambda.models.LambdaModels.LaunchRequest;
 import io.swagger.v3.oas.annotations.media.Schema;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
 import lombok.AccessLevel;
 import lombok.Builder;
@@ -75,6 +73,7 @@ import java.util.concurrent.atomic.AtomicReference;
 )
 public class Create extends AbstractLambdaTask implements RunnableTask<Create.Output> {
     static final Duration MIN_POLL_INTERVAL = Duration.ofSeconds(1);
+    static final int MAX_QUANTITY = 8;
 
     @NotNull
     @PluginProperty(group = "main")
@@ -124,8 +123,6 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
     )
     private Property<String> name;
 
-    @Min(1)
-    @Max(8)
     @Builder.Default
     @PluginProperty(group = "advanced")
     @Schema(
@@ -184,6 +181,9 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
         var rFilesystems = runContext.render(this.filesystems).asList(String.class);
         var rName = runContext.render(this.name).as(String.class).orElse(null);
         var rQuantity = runContext.render(this.quantity).as(Integer.class).orElse(1);
+        if (rQuantity < 1 || rQuantity > MAX_QUANTITY) {
+            throw new IllegalArgumentException("quantity must be between 1 and " + MAX_QUANTITY + ", got " + rQuantity);
+        }
         var rWaitForStatus = runContext.render(this.waitForStatus).as(String.class).orElse(null);
         var rPollInterval = runContext.render(this.pollInterval).as(Duration.class).orElse(Duration.ofSeconds(5));
         var rWaitTimeout = runContext.render(this.waitTimeout).as(Duration.class).orElse(Duration.ofMinutes(10));

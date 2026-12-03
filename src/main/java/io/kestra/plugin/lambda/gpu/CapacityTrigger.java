@@ -133,7 +133,7 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
         }
         var rRegions = runContext.render(this.regions).asList(String.class);
 
-        List<String> availableRegions = List.of();
+        var availableRegions = List.<String>of();
         Integer priceCents = null;
 
         try (var client = createClient(runContext)) {

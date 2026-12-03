@@ -26,8 +26,9 @@ import java.util.Optional;
 public class LambdaClient implements Closeable {
     public static final String DEFAULT_API_URL = "https://cloud.lambda.ai/api/v1";
 
-    // JVM property set by the Kestra operator (never by flows) that lifts the apiUrl restriction, for mocks and tests
-    static final String ALLOW_CUSTOM_API_URL_PROPERTY = "io.kestra.plugin.lambda.allowCustomApiUrl";
+    // Plugin configuration key (kestra.plugins.configurations, set by the operator, never by flows)
+    // that lifts the apiUrl restriction, for mocks and tests
+    static final String ALLOW_CUSTOM_API_URL_CONFIG = "allowCustomApiUrl";
 
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
 
@@ -41,7 +42,10 @@ public class LambdaClient implements Closeable {
         }
         var normalizedBase = (apiUrl == null || apiUrl.isBlank() ? DEFAULT_API_URL : apiUrl.trim())
             .replaceAll("/+$", "");
-        validateApiUrl(normalizedBase, Boolean.getBoolean(ALLOW_CUSTOM_API_URL_PROPERTY));
+        var allowCustom = runContext.<Object>pluginConfiguration(ALLOW_CUSTOM_API_URL_CONFIG)
+            .map(value -> Boolean.parseBoolean(value.toString()))
+            .orElse(false);
+        validateApiUrl(normalizedBase, allowCustom);
         this.baseUrl = normalizedBase;
         this.apiKey = apiKey;
         this.httpClient = HttpClient.builder()
@@ -51,7 +55,7 @@ public class LambdaClient implements Closeable {
     }
 
     // The API key is sent to apiUrl and flows can set it, so only https on lambda.ai is accepted
-    // unless the operator opts in with ALLOW_CUSTOM_API_URL_PROPERTY.
+    // unless the operator opts in with the allowCustomApiUrl plugin configuration.
     static void validateApiUrl(String apiUrl, boolean allowCustom) {
         if (allowCustom) {
             return;

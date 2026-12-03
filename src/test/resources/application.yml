@@ -7,3 +7,45 @@ kestra:
     type: local
     local:
       base-path: /tmp/unittest
+  plugins:
+    # Lets tests point apiUrl at the local WireMock server
+    configurations:
+      - type: io.kestra.plugin.lambda.instances.Create
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.instances.Get
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.instances.List
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.instances.Restart
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.instances.Delete
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.volumes.Create
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.volumes.List
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.volumes.Delete
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.sshkeys.Create
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.sshkeys.List
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.sshkeys.Delete
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.gpu.List
+        values:
+          allowCustomApiUrl: true
+      - type: io.kestra.plugin.lambda.gpu.CapacityTrigger
+        values:
+          allowCustomApiUrl: true

@@ -5,17 +5,21 @@ import com.github.tomakehurst.wiremock.junit5.WireMockTest;
 import com.github.tomakehurst.wiremock.stubbing.Scenario;
 import io.kestra.core.junit.annotations.KestraTest;
 import io.kestra.core.models.property.Property;
+import io.kestra.core.models.tasks.Output;
+import io.kestra.core.models.tasks.RunnableTask;
+import io.kestra.core.models.tasks.Task;
 import io.kestra.core.runners.RunContextFactory;
 import io.kestra.core.utils.Await;
 import io.kestra.core.utils.IdUtils;
+import io.kestra.core.utils.TestsUtils;
 import io.kestra.plugin.lambda.LambdaApiException;
 import io.kestra.plugin.lambda.gpu.CapacityTrigger;
-import io.kestra.plugin.lambda.models.LambdaModels;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.Map;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.*;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -30,19 +34,13 @@ class LambdaInstancesTest {
 
     private String apiUrl;
 
-    @org.junit.jupiter.api.BeforeAll
-    static void allowMockApiUrl() {
-        System.setProperty("io.kestra.plugin.lambda.allowCustomApiUrl", "true");
-    }
-
-    @org.junit.jupiter.api.AfterAll
-    static void restoreApiUrlPolicy() {
-        System.clearProperty("io.kestra.plugin.lambda.allowCustomApiUrl");
-    }
-
     @BeforeEach
     void setUp(WireMockRuntimeInfo wmRuntimeInfo) {
         this.apiUrl = wmRuntimeInfo.getHttpBaseUrl() + "/api/v1";
+    }
+
+    private <T extends Task & RunnableTask<O>, O extends Output> O runTask(T task) throws Exception {
+        return task.run(TestsUtils.mockRunContext(runContextFactory, task, Map.of()));
     }
 
     @Test
@@ -95,6 +93,7 @@ class LambdaInstancesTest {
 
         var task = Create.builder()
             .id("launch_" + IdUtils.create())
+            .type(Create.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
@@ -105,7 +104,7 @@ class LambdaInstancesTest {
             .waitTimeout(Property.ofValue(Duration.ofSeconds(5)))
             .build();
 
-        var output = task.run(runContextFactory.of());
+        var output = runTask(task);
         assertThat(output.getId(), is("0920582c7ff041399e34823a0be62549"));
         assertThat(output.getStatus(), is("active"));
         assertThat(output.getIp(), is("192.0.2.10"));
@@ -170,42 +169,41 @@ class LambdaInstancesTest {
                     }
                     """)));
 
-        var runContext = runContextFactory.of();
 
-        var getOut = Get.builder()
+        var getOut = runTask(Get.builder()
             .id("get_" + IdUtils.create())
+            .type(Get.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceId(Property.ofValue("inst-1"))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(getOut.getIp(), is("198.51.100.2"));
 
-        var listOut = List.builder()
+        var listOut = runTask(List.builder()
             .id("list_" + IdUtils.create())
+            .type(List.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(listOut.getSize(), is(2));
 
-        var restartOut = Restart.builder()
+        var restartOut = runTask(Restart.builder()
             .id("restart_" + IdUtils.create())
+            .type(Restart.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceId(Property.ofValue("inst-1"))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(restartOut.getRestartedInstances(), hasSize(1));
         assertThat(restartOut.getRestartedInstances().getFirst().getStatus(), is("booting"));
 
-        var deleteOut = Delete.builder()
+        var deleteOut = runTask(Delete.builder()
             .id("delete_" + IdUtils.create())
+            .type(Delete.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceId(Property.ofValue("inst-1"))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(deleteOut.getTerminatedInstances(), hasSize(1));
         assertThat(deleteOut.getTerminatedInstances().getFirst().getStatus(), is("terminated"));
     }
@@ -220,12 +218,13 @@ class LambdaInstancesTest {
 
         var task = Get.builder()
             .id("get_missing_" + IdUtils.create())
+            .type(Get.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceId(Property.ofValue("missing-id"))
             .build();
 
-        var ex = assertThrows(LambdaApiException.class, () -> task.run(runContextFactory.of()));
+        var ex = assertThrows(LambdaApiException.class, () -> runTask(task));
         assertThat(ex.getMessage(), containsString("HTTP 404"));
         assertThat(ex.getMessage(), containsString("Instance not found."));
         assertThat(ex.getMessage(), not(containsString("[B@")));
@@ -235,6 +234,7 @@ class LambdaInstancesTest {
     void testSecretRedactionInToString() {
         var task = Get.builder()
             .id("secret_check_" + IdUtils.create())
+            .type(Get.class.getName())
             .apiKey(Property.ofValue("super-secret-lambda-key"))
             .instanceId(Property.ofValue("inst-1"))
             .build();
@@ -246,32 +246,23 @@ class LambdaInstancesTest {
             .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
             .build();
         assertThat(trigger.toString(), not(containsString("super-secret-trigger-key")));
-
-        var sshKey = LambdaModels.SshKey.builder()
-            .id("k1")
-            .name("ci")
-            .privateKey("-----BEGIN PRIVATE KEY-----SECRET")
-            .build();
-        assertThat(sshKey.toString(), not(containsString("BEGIN PRIVATE KEY")));
-
     }
 
     @Test
     void testHttpErrorDecoding401_409_500() {
-        var runContext = runContextFactory.of();
 
         stubFor(get(urlEqualTo("/api/v1/instances/unauth-id"))
             .willReturn(aResponse()
                 .withStatus(401)
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"error\": {\"code\": \"global/invalid-api-key\", \"message\": \"Invalid API key.\"}}")));
-        var ex401 = assertThrows(LambdaApiException.class, () -> Get.builder()
+        var ex401 = assertThrows(LambdaApiException.class, () -> runTask(Get.builder()
             .id("get_401_" + IdUtils.create())
+            .type(Get.class.getName())
             .apiKey(Property.ofValue("bad-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceId(Property.ofValue("unauth-id"))
-            .build()
-            .run(runContext));
+            .build()));
         assertThat(ex401.getMessage(), containsString("HTTP 401"));
         assertThat(ex401.getMessage(), containsString("Invalid API key."));
 
@@ -280,15 +271,15 @@ class LambdaInstancesTest {
                 .withStatus(409)
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"error\": {\"code\": \"instance-operations/launch/insufficient-capacity\", \"message\": \"Not enough capacity.\"}}")));
-        var ex409 = assertThrows(LambdaApiException.class, () -> Create.builder()
+        var ex409 = assertThrows(LambdaApiException.class, () -> runTask(Create.builder()
             .id("launch_409_" + IdUtils.create())
+            .type(Create.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
             .region(Property.ofValue("us-west-1"))
             .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
-            .build()
-            .run(runContext));
+            .build()));
         assertThat(ex409.getMessage(), containsString("HTTP 409"));
         assertThat(ex409.getMessage(), containsString("Not enough capacity."));
 
@@ -297,34 +288,33 @@ class LambdaInstancesTest {
                 .withStatus(500)
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"error\": {\"message\": \"Internal server error\"}}")));
-        var ex500 = assertThrows(RuntimeException.class, () -> Get.builder()
+        var ex500 = assertThrows(RuntimeException.class, () -> runTask(Get.builder()
             .id("get_500_" + IdUtils.create())
+            .type(Get.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceId(Property.ofValue("err-500"))
-            .build()
-            .run(runContext));
+            .build()));
         assertThat(ex500.getMessage(), containsString("HTTP 500"));
         assertThat(ex500.getMessage(), containsString("Internal server error"));
     }
 
     @Test
     void testPathTraversalAndBlankIdRejected() {
-        var runContext = runContextFactory.of();
         for (String badId : java.util.List.of("..", "../other", "a/b", "a\\b", "   ", "")) {
             var task = Get.builder()
                 .id("get_bad_" + IdUtils.create())
+                .type(Get.class.getName())
                 .apiKey(Property.ofValue("test-secret-key"))
                 .apiUrl(Property.ofValue(apiUrl))
                 .instanceId(Property.ofValue(badId))
                 .build();
-            assertThrows(IllegalArgumentException.class, () -> task.run(runContext));
+            assertThrows(IllegalArgumentException.class, () -> runTask(task));
         }
     }
 
     @Test
     void testCreateWaitForStatusAbortsOnTerminatedAndTimesOutAndTolerates404() throws Exception {
-        var runContext = runContextFactory.of();
 
         stubFor(post(urlEqualTo("/api/v1/instance-operations/terminate"))
             .willReturn(aResponse()
@@ -344,8 +334,9 @@ class LambdaInstancesTest {
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"data\": {\"id\": \"inst-term\", \"status\": \"terminated\"}}")));
 
-        var termEx = assertThrows(IllegalStateException.class, () -> Create.builder()
+        var termEx = assertThrows(IllegalStateException.class, () -> runTask(Create.builder()
             .id("launch_term_" + IdUtils.create())
+            .type(Create.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
@@ -354,8 +345,7 @@ class LambdaInstancesTest {
             .waitForStatus(Property.ofValue("active"))
             .pollInterval(Property.ofValue(Duration.ofMillis(50)))
             .waitTimeout(Property.ofValue(Duration.ofSeconds(2)))
-            .build()
-            .run(runContext));
+            .build()));
         assertThat(termEx.getMessage(), containsString("terminated"));
 
         // 2. Times out when instance stays booting past timeout
@@ -370,8 +360,9 @@ class LambdaInstancesTest {
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"data\": {\"id\": \"inst-timeout\", \"status\": \"booting\"}}")));
 
-        var timeoutEx = assertThrows(IllegalStateException.class, () -> Create.builder()
+        var timeoutEx = assertThrows(IllegalStateException.class, () -> runTask(Create.builder()
             .id("launch_timeout_" + IdUtils.create())
+            .type(Create.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
@@ -380,8 +371,7 @@ class LambdaInstancesTest {
             .waitForStatus(Property.ofValue("active"))
             .pollInterval(Property.ofValue(Duration.ofMillis(50)))
             .waitTimeout(Property.ofValue(Duration.ofMillis(120)))
-            .build()
-            .run(runContext));
+            .build()));
         assertThat(timeoutEx.getMessage(), containsString("Timed out"));
         assertThat(timeoutEx.getMessage(), containsString("[inst-timeout]"));
 
@@ -410,8 +400,9 @@ class LambdaInstancesTest {
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"data\": {\"id\": \"inst-404-then-active\", \"status\": \"active\", \"ip\": \"192.0.2.55\"}}")));
 
-        var eventualOut = Create.builder()
+        var eventualOut = runTask(Create.builder()
             .id("launch_eventual_" + IdUtils.create())
+            .type(Create.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
@@ -420,8 +411,7 @@ class LambdaInstancesTest {
             .waitForStatus(Property.ofValue("active"))
             .pollInterval(Property.ofValue(Duration.ofMillis(50)))
             .waitTimeout(Property.ofValue(Duration.ofSeconds(2)))
-            .build()
-            .run(runContext);
+            .build());
         assertThat(eventualOut.getStatus(), is("active"));
         assertThat(eventualOut.getIp(), is("192.0.2.55"));
     }
@@ -446,6 +436,7 @@ class LambdaInstancesTest {
 
         var task = Create.builder()
             .id("launch_kill_" + IdUtils.create())
+            .type(Create.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
@@ -455,11 +446,10 @@ class LambdaInstancesTest {
             .pollInterval(Property.ofValue(Duration.ofSeconds(1)))
             .waitTimeout(Property.ofValue(Duration.ofSeconds(30)))
             .build();
-        var runContext = runContextFactory.of();
 
         var result = java.util.concurrent.CompletableFuture.supplyAsync(() -> {
             try {
-                return task.run(runContext);
+                return runTask(task);
             } catch (Exception e) {
                 throw new java.util.concurrent.CompletionException(e);
             }
@@ -486,13 +476,28 @@ class LambdaInstancesTest {
                 .withHeader("Content-Type", "application/json")
                 .withBody("{\"data\": null}")));
 
-        var ex = assertThrows(IllegalStateException.class, () -> Get.builder()
+        var ex = assertThrows(IllegalStateException.class, () -> runTask(Get.builder()
             .id("get_null_" + IdUtils.create())
+            .type(Get.class.getName())
             .apiKey(Property.ofValue("test-secret-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .instanceId(Property.ofValue("null-data"))
-            .build()
-            .run(runContextFactory.of()));
+            .build()));
         assertThat(ex.getMessage(), containsString("missing 'data'"));
+    }
+
+    @Test
+    void testCreateRejectsQuantityOutOfRange() {
+        var ex = assertThrows(IllegalArgumentException.class, () -> runTask(Create.builder()
+            .id("launch_qty_" + IdUtils.create())
+            .type(Create.class.getName())
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .region(Property.ofValue("us-west-1"))
+            .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
+            .quantity(Property.ofValue(9))
+            .build()));
+        assertThat(ex.getMessage(), containsString("quantity"));
     }
 }
