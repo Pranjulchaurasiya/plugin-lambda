@@ -1,8 +1,8 @@
 group: io.kestra.plugin.lambda
 name: "lambda"
-title: "Lambda"
-description: "Tasks to manage Lambda GPU cloud resources."
-body: ""
+title: "Lambda GPU Cloud"
+description: "Tasks and triggers to manage Lambda GPU Cloud instances, filesystems, SSH keys, and GPU capacity."
+body: "Manage Lambda GPU Cloud compute instances, persistent filesystems, SSH keys, and GPU capacity triggers directly from Kestra flows."
 videos: []
 createdBy: "Kestra Core Team"
 managedBy: "Kestra Core Team"

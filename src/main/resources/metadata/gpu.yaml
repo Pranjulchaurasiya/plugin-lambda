@@ -1,0 +1,8 @@
+group: io.kestra.plugin.lambda.gpu
+name: "gpu"
+title: "GPU"
+description: "Tasks and triggers to query Lambda GPU Cloud instance types and capacity availability."
+body: ""
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

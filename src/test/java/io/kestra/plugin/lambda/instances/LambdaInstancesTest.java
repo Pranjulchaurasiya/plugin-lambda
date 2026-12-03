@@ -1,0 +1,426 @@
+package io.kestra.plugin.lambda.instances;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
+import com.github.tomakehurst.wiremock.junit5.WireMockTest;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.property.Property;
+import io.kestra.core.runners.RunContextFactory;
+import io.kestra.plugin.lambda.gpu.CapacityTrigger;
+import io.kestra.plugin.lambda.models.LambdaModels;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.time.Duration;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+@KestraTest
+@WireMockTest
+class LambdaInstancesTest {
+    @Inject
+    private RunContextFactory runContextFactory;
+
+    private String apiUrl;
+
+    @BeforeEach
+    void setUp(WireMockRuntimeInfo wmRuntimeInfo) {
+        this.apiUrl = wmRuntimeInfo.getHttpBaseUrl() + "/api/v1";
+    }
+
+    @Test
+    void testCreateAndWaitForActive() throws Exception {
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/launch"))
+            .withHeader("Authorization", equalTo("Bearer test-secret-key"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"instance_ids\": [\"0920582c7ff041399e34823a0be62549\"]}}")));
+
+        stubFor(get(urlEqualTo("/api/v1/instances/0920582c7ff041399e34823a0be62549"))
+            .inScenario("InstanceBoot")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "id": "0920582c7ff041399e34823a0be62549",
+                        "name": "train-gpu",
+                        "status": "booting",
+                        "region": {"name": "us-west-1", "description": "California, US"},
+                        "instance_type": {"name": "gpu_1x_h100_pcie", "description": "1x H100 PCIe"}
+                      }
+                    }
+                    """))
+            .willSetStateTo("ACTIVE"));
+
+        stubFor(get(urlEqualTo("/api/v1/instances/0920582c7ff041399e34823a0be62549"))
+            .inScenario("InstanceBoot")
+            .whenScenarioStateIs("ACTIVE")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "id": "0920582c7ff041399e34823a0be62549",
+                        "name": "train-gpu",
+                        "ip": "192.0.2.10",
+                        "status": "active",
+                        "ssh_key_names": ["ci-key"],
+                        "region": {"name": "us-west-1", "description": "California, US"},
+                        "instance_type": {"name": "gpu_1x_h100_pcie", "description": "1x H100 PCIe"}
+                      }
+                    }
+                    """)));
+
+        var task = Create.builder()
+            .id("launch")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .region(Property.ofValue("us-west-1"))
+            .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
+            .waitForStatus(Property.ofValue("active"))
+            .pollInterval(Property.ofValue(Duration.ofMillis(50)))
+            .timeout(Property.ofValue(Duration.ofSeconds(5)))
+            .build();
+
+        var output = task.run(runContextFactory.of());
+        assertThat(output.getId(), is("0920582c7ff041399e34823a0be62549"));
+        assertThat(output.getStatus(), is("active"));
+        assertThat(output.getIp(), is("192.0.2.10"));
+        assertThat(output.getInstanceIds(), contains("0920582c7ff041399e34823a0be62549"));
+    }
+
+    @Test
+    void testGetListRestartAndDeleteInstances() throws Exception {
+        stubFor(get(urlEqualTo("/api/v1/instances/inst-1"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "id": "inst-1",
+                        "name": "worker-1",
+                        "ip": "198.51.100.2",
+                        "status": "active"
+                      }
+                    }
+                    """)));
+
+        stubFor(get(urlEqualTo("/api/v1/instances"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {"id": "inst-1", "status": "active"},
+                        {"id": "inst-2", "status": "booting"}
+                      ]
+                    }
+                    """)));
+
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/restart"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "restarted_instances": [
+                          {"id": "inst-1", "status": "booting"}
+                        ]
+                      }
+                    }
+                    """)));
+
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/terminate"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "terminated_instances": [
+                          {"id": "inst-1", "status": "terminated"}
+                        ]
+                      }
+                    }
+                    """)));
+
+        var runContext = runContextFactory.of();
+
+        var getOut = Get.builder()
+            .id("get")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceId(Property.ofValue("inst-1"))
+            .build()
+            .run(runContext);
+        assertThat(getOut.getIp(), is("198.51.100.2"));
+
+        var listOut = List.builder()
+            .id("list")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .build()
+            .run(runContext);
+        assertThat(listOut.getSize(), is(2));
+
+        var restartOut = Restart.builder()
+            .id("restart")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceId(Property.ofValue("inst-1"))
+            .build()
+            .run(runContext);
+        assertThat(restartOut.getRestartedInstances(), hasSize(1));
+        assertThat(restartOut.getRestartedInstances().getFirst().getStatus(), is("booting"));
+
+        var deleteOut = Delete.builder()
+            .id("delete")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceId(Property.ofValue("inst-1"))
+            .build()
+            .run(runContext);
+        assertThat(deleteOut.getTerminatedInstances(), hasSize(1));
+        assertThat(deleteOut.getTerminatedInstances().getFirst().getStatus(), is("terminated"));
+    }
+
+    @Test
+    void testErrorResponsesDecodeUtf8Body() {
+        stubFor(get(urlEqualTo("/api/v1/instances/missing-id"))
+            .willReturn(aResponse()
+                .withStatus(404)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"error\": {\"code\": \"instance-operations/instance-not-found\", \"message\": \"Instance not found.\"}}")));
+
+        var task = Get.builder()
+            .id("get_missing")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceId(Property.ofValue("missing-id"))
+            .build();
+
+        var ex = assertThrows(IllegalArgumentException.class, () -> task.run(runContextFactory.of()));
+        assertThat(ex.getMessage(), containsString("HTTP 404"));
+        assertThat(ex.getMessage(), containsString("Instance not found."));
+        assertThat(ex.getMessage(), not(containsString("[B@")));
+    }
+
+    @Test
+    void testSecretRedactionInToString() {
+        var task = Get.builder()
+            .id("secret_check")
+            .apiKey(Property.ofValue("super-secret-lambda-key"))
+            .instanceId(Property.ofValue("inst-1"))
+            .build();
+        assertThat(task.toString(), not(containsString("super-secret-lambda-key")));
+
+        var trigger = CapacityTrigger.builder()
+            .id("trigger_secret_check")
+            .apiKey(Property.ofValue("super-secret-trigger-key"))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .build();
+        assertThat(trigger.toString(), not(containsString("super-secret-trigger-key")));
+
+        var sshKey = LambdaModels.SshKey.builder()
+            .id("k1")
+            .name("ci")
+            .privateKey("-----BEGIN PRIVATE KEY-----SECRET")
+            .build();
+        assertThat(sshKey.toString(), not(containsString("BEGIN PRIVATE KEY")));
+
+        var sshKeyOutput = io.kestra.plugin.lambda.sshkeys.Create.Output.builder()
+            .id("k1")
+            .name("ci")
+            .privateKey("-----BEGIN PRIVATE KEY-----SECRET")
+            .build();
+        assertThat(sshKeyOutput.toString(), not(containsString("BEGIN PRIVATE KEY")));
+    }
+
+    @Test
+    void testHttpErrorDecoding401_409_500() {
+        var runContext = runContextFactory.of();
+
+        stubFor(get(urlEqualTo("/api/v1/instances/unauth-id"))
+            .willReturn(aResponse()
+                .withStatus(401)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"error\": {\"code\": \"global/invalid-api-key\", \"message\": \"Invalid API key.\"}}")));
+        var ex401 = assertThrows(IllegalStateException.class, () -> Get.builder()
+            .id("get_401")
+            .apiKey(Property.ofValue("bad-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceId(Property.ofValue("unauth-id"))
+            .build()
+            .run(runContext));
+        assertThat(ex401.getMessage(), containsString("HTTP 401"));
+        assertThat(ex401.getMessage(), containsString("Invalid API key."));
+
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/launch"))
+            .willReturn(aResponse()
+                .withStatus(409)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"error\": {\"code\": \"instance-operations/launch/insufficient-capacity\", \"message\": \"Not enough capacity.\"}}")));
+        var ex409 = assertThrows(IllegalStateException.class, () -> Create.builder()
+            .id("launch_409")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .region(Property.ofValue("us-west-1"))
+            .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
+            .build()
+            .run(runContext));
+        assertThat(ex409.getMessage(), containsString("HTTP 409"));
+        assertThat(ex409.getMessage(), containsString("Not enough capacity."));
+
+        stubFor(get(urlEqualTo("/api/v1/instances/err-500"))
+            .willReturn(aResponse()
+                .withStatus(500)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"error\": {\"message\": \"Internal server error\"}}")));
+        var ex500 = assertThrows(RuntimeException.class, () -> Get.builder()
+            .id("get_500")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceId(Property.ofValue("err-500"))
+            .build()
+            .run(runContext));
+        assertThat(ex500.getMessage(), containsString("HTTP 500"));
+        assertThat(ex500.getMessage(), containsString("Internal server error"));
+    }
+
+    @Test
+    void testPathTraversalAndBlankIdRejected() {
+        var runContext = runContextFactory.of();
+        for (String badId : java.util.List.of("..", "../other", "a/b", "a\\b", "   ", "")) {
+            var task = Get.builder()
+                .id("get_bad")
+                .apiKey(Property.ofValue("test-secret-key"))
+                .apiUrl(Property.ofValue(apiUrl))
+                .instanceId(Property.ofValue(badId))
+                .build();
+            assertThrows(IllegalArgumentException.class, () -> task.run(runContext));
+        }
+    }
+
+    @Test
+    void testCreateWaitForStatusAbortsOnTerminatedAndTimesOutAndTolerates404() throws Exception {
+        var runContext = runContextFactory.of();
+
+        // 1. Aborts immediately when instance enters terminated
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/launch"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"instance_ids\": [\"inst-term\"]}}")));
+        stubFor(get(urlEqualTo("/api/v1/instances/inst-term"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"id\": \"inst-term\", \"status\": \"terminated\"}}")));
+
+        var termEx = assertThrows(IllegalStateException.class, () -> Create.builder()
+            .id("launch_term")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .region(Property.ofValue("us-west-1"))
+            .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
+            .waitForStatus(Property.ofValue("active"))
+            .pollInterval(Property.ofValue(Duration.ofMillis(50)))
+            .timeout(Property.ofValue(Duration.ofSeconds(2)))
+            .build()
+            .run(runContext));
+        assertThat(termEx.getMessage(), containsString("terminated"));
+
+        // 2. Times out when instance stays booting past timeout
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/launch"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"instance_ids\": [\"inst-timeout\"]}}")));
+        stubFor(get(urlEqualTo("/api/v1/instances/inst-timeout"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"id\": \"inst-timeout\", \"status\": \"booting\"}}")));
+
+        var timeoutEx = assertThrows(IllegalStateException.class, () -> Create.builder()
+            .id("launch_timeout")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .region(Property.ofValue("us-west-1"))
+            .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
+            .waitForStatus(Property.ofValue("active"))
+            .pollInterval(Property.ofValue(Duration.ofMillis(50)))
+            .timeout(Property.ofValue(Duration.ofMillis(120)))
+            .build()
+            .run(runContext));
+        assertThat(timeoutEx.getMessage(), containsString("Timed out"));
+
+        // 3. Tolerates transient 404 right after launch before becoming active
+        stubFor(post(urlEqualTo("/api/v1/instance-operations/launch"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"instance_ids\": [\"inst-404-then-active\"]}}")));
+        stubFor(get(urlEqualTo("/api/v1/instances/inst-404-then-active"))
+            .inScenario("EventualConsistency")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse().withStatus(404).withBody("{\"error\": {\"message\": \"Not found yet\"}}"))
+            .willSetStateTo("READY"));
+        stubFor(get(urlEqualTo("/api/v1/instances/inst-404-then-active"))
+            .inScenario("EventualConsistency")
+            .whenScenarioStateIs("READY")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": {\"id\": \"inst-404-then-active\", \"status\": \"active\", \"ip\": \"192.0.2.55\"}}")));
+
+        var eventualOut = Create.builder()
+            .id("launch_eventual")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .region(Property.ofValue("us-west-1"))
+            .sshKeyNames(Property.ofValue(java.util.List.of("ci-key")))
+            .waitForStatus(Property.ofValue("active"))
+            .pollInterval(Property.ofValue(Duration.ofMillis(50)))
+            .timeout(Property.ofValue(Duration.ofSeconds(2)))
+            .build()
+            .run(runContext);
+        assertThat(eventualOut.getStatus(), is("active"));
+        assertThat(eventualOut.getIp(), is("192.0.2.55"));
+    }
+
+    @Test
+    void testGetInstanceMissingDataThrowsIllegalState() {
+        stubFor(get(urlEqualTo("/api/v1/instances/null-data"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{\"data\": null}")));
+
+        var ex = assertThrows(IllegalStateException.class, () -> Get.builder()
+            .id("get_null")
+            .apiKey(Property.ofValue("test-secret-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceId(Property.ofValue("null-data"))
+            .build()
+            .run(runContextFactory.of()));
+        assertThat(ex.getMessage(), containsString("missing 'data'"));
+    }
+}

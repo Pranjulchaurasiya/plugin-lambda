@@ -1,0 +1,419 @@
+package io.kestra.plugin.lambda;
+
+import com.github.tomakehurst.wiremock.junit5.WireMockRuntimeInfo;
+import com.github.tomakehurst.wiremock.junit5.WireMockTest;
+import com.github.tomakehurst.wiremock.stubbing.Scenario;
+import io.kestra.core.junit.annotations.KestraTest;
+import io.kestra.core.models.conditions.ConditionContext;
+import io.kestra.core.models.flows.Flow;
+import io.kestra.core.models.property.Property;
+import io.kestra.core.models.triggers.TriggerContext;
+import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.utils.TestsUtils;
+import io.kestra.plugin.lambda.gpu.CapacityTrigger;
+import jakarta.inject.Inject;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.*;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.*;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+@KestraTest
+@WireMockTest
+class LambdaResourcesAndTriggerTest {
+    @Inject
+    private RunContextFactory runContextFactory;
+
+    private String apiUrl;
+
+    @BeforeEach
+    void setUp(WireMockRuntimeInfo wmRuntimeInfo) {
+        this.apiUrl = wmRuntimeInfo.getHttpBaseUrl() + "/api/v1";
+    }
+
+    @Test
+    void testVolumesCreateListDelete() throws Exception {
+        stubFor(post(urlEqualTo("/api/v1/filesystems"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "id": "fs-123",
+                        "name": "shared-datasets",
+                        "mount_point": "/lambda/nfs/shared-datasets",
+                        "is_in_use": false,
+                        "region": {"name": "us-west-1", "description": "California, US"}
+                      }
+                    }
+                    """)));
+
+        stubFor(get(urlEqualTo("/api/v1/filesystems"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {"id": "fs-123", "name": "shared-datasets", "is_in_use": false}
+                      ]
+                    }
+                    """)));
+
+        stubFor(delete(urlEqualTo("/api/v1/filesystems/fs-123"))
+            .willReturn(aResponse().withStatus(200).withBody("{}")));
+
+        var runContext = runContextFactory.of();
+
+        var created = io.kestra.plugin.lambda.volumes.Create.builder()
+            .id("create_fs")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .name(Property.ofValue("shared-datasets"))
+            .region(Property.ofValue("us-west-1"))
+            .build()
+            .run(runContext);
+        assertThat(created.getId(), is("fs-123"));
+        assertThat(created.getFilesystem().getMountPoint(), is("/lambda/nfs/shared-datasets"));
+
+        var listed = io.kestra.plugin.lambda.volumes.List.builder()
+            .id("list_fs")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .build()
+            .run(runContext);
+        assertThat(listed.getSize(), is(1));
+
+        io.kestra.plugin.lambda.volumes.Delete.builder()
+            .id("del_fs")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .filesystemId(Property.ofValue("fs-123"))
+            .build()
+            .run(runContext);
+        verify(deleteRequestedFor(urlEqualTo("/api/v1/filesystems/fs-123")));
+    }
+
+    @Test
+    void testSshKeysListCreateDelete() throws Exception {
+        stubFor(post(urlEqualTo("/api/v1/ssh-keys"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "id": "key-1",
+                        "name": "ci-key",
+                        "public_key": "ssh-ed25519 AAAA..."
+                      }
+                    }
+                    """)));
+
+        stubFor(get(urlEqualTo("/api/v1/ssh-keys"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {"id": "key-1", "name": "ci-key", "public_key": "ssh-ed25519 AAAA..."}
+                      ]
+                    }
+                    """)));
+
+        stubFor(delete(urlEqualTo("/api/v1/ssh-keys/key-1"))
+            .willReturn(aResponse().withStatus(200).withBody("{}")));
+
+        var runContext = runContextFactory.of();
+
+        var created = io.kestra.plugin.lambda.sshkeys.Create.builder()
+            .id("create_key")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .name(Property.ofValue("ci-key"))
+            .publicKey(Property.ofValue("ssh-ed25519 AAAA..."))
+            .build()
+            .run(runContext);
+        assertThat(created.getId(), is("key-1"));
+
+        var listed = io.kestra.plugin.lambda.sshkeys.List.builder()
+            .id("list_keys")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .build()
+            .run(runContext);
+        assertThat(listed.getSize(), is(1));
+
+        io.kestra.plugin.lambda.sshkeys.Delete.builder()
+            .id("del_key")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .sshKeyId(Property.ofValue("key-1"))
+            .build()
+            .run(runContext);
+        verify(deleteRequestedFor(urlEqualTo("/api/v1/ssh-keys/key-1")));
+    }
+
+    @Test
+    void testGpuListFiltersOnlyAvailable() throws Exception {
+        stubFor(get(urlEqualTo("/api/v1/instance-types"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "gpu_1x_h100_pcie": {
+                          "instance_type": {
+                            "name": "gpu_1x_h100_pcie",
+                            "description": "1x H100 PCIe",
+                            "price_cents_per_hour": 249,
+                            "specs": {"vcpus": 26, "memory_gib": 200, "storage_gib": 900, "gpus": 1}
+                          },
+                          "regions_with_capacity_available": [
+                            {"name": "us-west-1", "description": "California, US"}
+                          ]
+                        },
+                        "gpu_1x_a10": {
+                          "instance_type": {
+                            "name": "gpu_1x_a10",
+                            "description": "1x A10",
+                            "price_cents_per_hour": 60
+                          },
+                          "regions_with_capacity_available": []
+                        }
+                      }
+                    }
+                    """)));
+
+        var runContext = runContextFactory.of();
+
+        var allOut = io.kestra.plugin.lambda.gpu.List.builder()
+            .id("all_gpus")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .onlyAvailable(Property.ofValue(false))
+            .build()
+            .run(runContext);
+        assertThat(allOut.getSize(), is(2));
+
+        var availableOut = io.kestra.plugin.lambda.gpu.List.builder()
+            .id("avail_gpus")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .onlyAvailable(Property.ofValue(true))
+            .build()
+            .run(runContext);
+        assertThat(availableOut.getSize(), is(1));
+        assertThat(availableOut.getInstanceTypes().getFirst().getInstanceType().getName(), is("gpu_1x_h100_pcie"));
+    }
+
+    @Test
+    void testCapacityTriggerFiresOnNewCapacityAndDeduplicates() throws Exception {
+        stubFor(get(urlEqualTo("/api/v1/instance-types"))
+            .inScenario("CapacityWatch")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {
+                          "instance_type": {"name": "gpu_1x_h100_pcie", "price_cents_per_hour": 249},
+                          "regions_with_capacity_available": []
+                        }
+                      ]
+                    }
+                    """))
+            .willSetStateTo("AVAILABLE"));
+
+        stubFor(get(urlEqualTo("/api/v1/instance-types"))
+            .inScenario("CapacityWatch")
+            .whenScenarioStateIs("AVAILABLE")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {
+                          "instance_type": {"name": "gpu_1x_h100_pcie", "price_cents_per_hour": 249},
+                          "regions_with_capacity_available": [{"name": "us-west-1", "description": "California, US"}]
+                        }
+                      ]
+                    }
+                    """)));
+
+        var trigger = CapacityTrigger.builder()
+            .id("on_h100")
+            .type(CapacityTrigger.class.getName())
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .regions(Property.ofValue(List.of("us-west-1")))
+            .build();
+
+        var context = TestsUtils.mockTrigger(runContextFactory, trigger);
+        var conditionContext = context.getKey();
+        var triggerContext = context.getValue();
+
+        // Poll 1: no capacity -> empty
+        assertTrue(trigger.evaluate(conditionContext, triggerContext).isEmpty());
+
+        // Poll 2: us-west-1 becomes available -> triggers
+        var fired = trigger.evaluate(conditionContext, triggerContext);
+        assertTrue(fired.isPresent());
+        assertThat(fired.get().getTrigger().getVariables().get("regions"), is(List.of("us-west-1")));
+
+        // Poll 3: still only us-west-1 -> deduplicated via KV watermark
+        assertTrue(trigger.evaluate(conditionContext, triggerContext).isEmpty());
+    }
+
+    @Test
+    void testCapacityTriggerPartialDropThenReappear() throws Exception {
+        // Poll 1: us-west-1 and us-east-1 available (eu-central-1 excluded by region filter) -> fires
+        stubFor(get(urlEqualTo("/api/v1/instance-types"))
+            .inScenario("PartialDrop")
+            .whenScenarioStateIs(Scenario.STARTED)
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {
+                          "instance_type": {"name": "gpu_1x_h100_pcie", "price_cents_per_hour": 249},
+                          "regions_with_capacity_available": [
+                            {"name": "us-west-1", "description": "California, US"},
+                            {"name": "us-east-1", "description": "Virginia, US"},
+                            {"name": "eu-central-1", "description": "Frankfurt, DE"}
+                          ]
+                        }
+                      ]
+                    }
+                    """))
+            .willSetStateTo("DROPPED"));
+
+        // Poll 2: us-east-1 drops, only us-west-1 remains -> empty AND updates watermark
+        stubFor(get(urlEqualTo("/api/v1/instance-types"))
+            .inScenario("PartialDrop")
+            .whenScenarioStateIs("DROPPED")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {
+                          "instance_type": {"name": "gpu_1x_h100_pcie", "price_cents_per_hour": 249},
+                          "regions_with_capacity_available": [
+                            {"name": "us-west-1", "description": "California, US"}
+                          ]
+                        }
+                      ]
+                    }
+                    """))
+            .willSetStateTo("REAPPEARED"));
+
+        // Poll 3: us-east-1 regains capacity -> fires again!
+        stubFor(get(urlEqualTo("/api/v1/instance-types"))
+            .inScenario("PartialDrop")
+            .whenScenarioStateIs("REAPPEARED")
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": [
+                        {
+                          "instance_type": {"name": "gpu_1x_h100_pcie", "price_cents_per_hour": 249},
+                          "regions_with_capacity_available": [
+                            {"name": "us-west-1", "description": "California, US"},
+                            {"name": "us-east-1", "description": "Virginia, US"}
+                          ]
+                        }
+                      ]
+                    }
+                    """)));
+
+        var trigger = CapacityTrigger.builder()
+            .id("on_h100_partial")
+            .type(CapacityTrigger.class.getName())
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu_1x_h100_pcie"))
+            .regions(Property.ofValue(List.of("us-west-1", "us-east-1")))
+            .build();
+
+        var context = TestsUtils.mockTrigger(runContextFactory, trigger);
+        var conditionContext = context.getKey();
+        var triggerContext = context.getValue();
+
+        var poll1 = trigger.evaluate(conditionContext, triggerContext);
+        assertTrue(poll1.isPresent());
+        assertThat(poll1.get().getTrigger().getVariables().get("regions"), is(List.of("us-west-1", "us-east-1")));
+
+        // Partial drop -> no new capacity, must return empty and shrink watermark to [us-west-1]
+        assertTrue(trigger.evaluate(conditionContext, triggerContext).isEmpty());
+
+        // us-east-1 reappears -> must fire again
+        var poll3 = trigger.evaluate(conditionContext, triggerContext);
+        assertTrue(poll3.isPresent());
+        assertThat(poll3.get().getTrigger().getVariables().get("regions"), is(List.of("us-west-1", "us-east-1")));
+    }
+
+    @Test
+    void testSshKeyBlankPublicKeyOmittedAndMissingDataRejected() throws Exception {
+        stubFor(post(urlEqualTo("/api/v1/ssh-keys"))
+            .withRequestBody(notMatching(".*\"public_key\".*"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("""
+                    {
+                      "data": {
+                        "id": "key-gen",
+                        "name": "gen-key",
+                        "public_key": "ssh-ed25519 GEN...",
+                        "private_key": "-----BEGIN PRIVATE KEY-----GEN"
+                      }
+                    }
+                    """)));
+
+        var runContext = runContextFactory.of();
+        var created = io.kestra.plugin.lambda.sshkeys.Create.builder()
+            .id("create_gen_key")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .name(Property.ofValue("gen-key"))
+            .publicKey(Property.ofValue("   "))
+            .build()
+            .run(runContext);
+        assertThat(created.getId(), is("key-gen"));
+        assertThat(created.getPrivateKey(), is("-----BEGIN PRIVATE KEY-----GEN"));
+        assertThat(created.toString(), not(containsString("BEGIN PRIVATE KEY")));
+
+        stubFor(post(urlEqualTo("/api/v1/filesystems"))
+            .willReturn(aResponse()
+                .withStatus(200)
+                .withHeader("Content-Type", "application/json")
+                .withBody("{}")));
+
+        assertThrows(IllegalStateException.class, () -> io.kestra.plugin.lambda.volumes.Create.builder()
+            .id("create_fs_empty")
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .name(Property.ofValue("fs"))
+            .region(Property.ofValue("us-west-1"))
+            .build()
+            .run(runContext));
+    }
+}

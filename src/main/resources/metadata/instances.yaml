@@ -1,0 +1,8 @@
+group: io.kestra.plugin.lambda.instances
+name: "instances"
+title: "Instances"
+description: "Tasks to launch, inspect, restart, and terminate Lambda GPU Cloud instances."
+body: ""
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

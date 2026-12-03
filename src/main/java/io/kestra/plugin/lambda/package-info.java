@@ -1,7 +1,10 @@
 @PluginSubGroup(
-    title = "Example plugin",
-    description = "A plugin to show how to build a plugin in Kestra.",
-    categories = PluginSubGroup.PluginCategory.DATA
+    title = "Lambda",
+    description = "This sub-group of plugins contains tasks and triggers to manage Lambda GPU Cloud resources.",
+    categories = {
+        PluginSubGroup.PluginCategory.CLOUD,
+        PluginSubGroup.PluginCategory.INFRASTRUCTURE
+    }
 )
 package io.kestra.plugin.lambda;
 

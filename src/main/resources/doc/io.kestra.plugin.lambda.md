@@ -1,16 +1,16 @@
-This is the Kestra plugin template. Use it as a starting point for building a new plugin.
+## Lambda GPU Cloud
 
-## What this template ships
+Kestra's Lambda GPU Cloud plugin allows you to provision and manage on-demand GPU instances, persistent filesystems, SSH keys, and GPU capacity triggers directly from your Kestra flows.
 
-- `Example` is a sample `RunnableTask` that reverses an input string.
-- `Trigger` is a sample polling trigger that fires an execution at random.
+> **Note:** `io.kestra.plugin.lambda` targets **Lambda GPU Cloud** (`cloud.lambda.ai`), not AWS Lambda. For AWS Lambda, use `io.kestra.plugin.aws.lambda`.
 
-## How to build your plugin
+### Authentication
 
-1. Rename the package `io.kestra.plugin.lambda` to your own, for example `io.kestra.plugin.myservice`.
-2. Update `group`, `name`, `title`, and `description` in `src/main/resources/metadata/index.yaml`.
-3. Replace `src/main/resources/icons/plugin-icon.svg` with your service's icon.
-4. Replace the `Example` and `Trigger` classes with your real tasks and triggers.
-5. Replace this how-to with documentation for your plugin.
+Provide your Lambda Cloud API key via the `apiKey` property (recommended via Kestra secrets: `{{ secret('LAMBDA_API_KEY') }}`).
 
-Run `./gradlew lintPluginDocs` before pushing to validate the plugin documentation.
+### Available Capabilities
+
+- **Instances (`io.kestra.plugin.lambda.instances`):** Launch (`Create` with optional `waitForStatus`), inspect (`Get`, `List`), `Restart`, and terminate (`Delete`) GPU instances.
+- **Volumes (`io.kestra.plugin.lambda.volumes`):** Create, list, and delete persistent NFS filesystems.
+- **SSH Keys (`io.kestra.plugin.lambda.sshkeys`):** List, register or generate (`Create`), and delete SSH keys.
+- **GPU Capacity (`io.kestra.plugin.lambda.gpu`):** List available GPU instance types with pricing and regions (`List`), or react when capacity becomes available (`CapacityTrigger`).

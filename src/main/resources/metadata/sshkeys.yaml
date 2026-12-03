@@ -1,0 +1,8 @@
+group: io.kestra.plugin.lambda.sshkeys
+name: "sshkeys"
+title: "SSH Keys"
+description: "Tasks to list, register, and delete SSH keys on Lambda GPU Cloud."
+body: ""
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"

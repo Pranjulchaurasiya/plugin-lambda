@@ -1,45 +1,67 @@
-# Kestra Template Plugin
+# Kestra Lambda GPU Cloud Plugin
 
 ## What
 
-- Provides plugin components under `io.kestra.plugin.templates`.
-- Includes classes such as `Example`, `Trigger`.
+- Provides Kestra plugin tasks and triggers under `io.kestra.plugin.lambda` for **Lambda GPU Cloud** (`cloud.lambda.ai`).
+- Sub-packages:
+  - `instances`: `Create`, `Get`, `List`, `Restart`, `Delete`
+  - `volumes`: `Create`, `List`, `Delete` (persistent NFS filesystems)
+  - `sshkeys`: `Create`, `List`, `Delete`
+  - `gpu`: `List`, `CapacityTrigger`
+
+> Note: `io.kestra.plugin.lambda` targets Lambda GPU Cloud. For AWS Lambda, use `io.kestra.plugin.aws.lambda` in `plugin-aws`.
 
 ## Why
 
-- What user problem does this solve? Teams need a concrete starting point for building and validating new Kestra plugins without recreating the same project scaffolding from scratch.
-- Why would a team adopt this plugin in a workflow? It gives plugin authors a ready-made reference repo they can adapt alongside their own build, test, and publishing workflow.
-- What operational/business outcome does it enable? It shortens plugin delivery time, reduces setup mistakes, and makes internal or partner plugin development more repeatable.
+- Enables Kestra workflows to provision, inspect, restart, and terminate GPU instances, manage persistent filesystems and SSH keys, and react to GPU capacity availability via `CapacityTrigger`.
 
 ## How
 
 ### Architecture
 
-Single-module plugin. Source packages under `io.kestra.plugin`:
+Single-module Kestra plugin using Kestra's Micronaut `HttpClient` via `LambdaClient` and `AbstractLambdaTask`, with Jackson DTOs in `io.kestra.plugin.lambda.models.LambdaModels`.
 
-- `templates`
+Source packages under `io.kestra.plugin.lambda`:
 
-Infrastructure dependencies (Docker Compose services):
+- `gpu`
+- `instances`
+- `models`
+- `sshkeys`
+- `volumes`
 
-- `app`
+### Key Classes
 
-### Key Plugin Classes
-
-- `io.kestra.plugin.templates.Example`
+- `io.kestra.plugin.lambda.AbstractLambdaTask` — base task with `apiKey` (secret), `apiUrl`, and shared client factory.
+- `io.kestra.plugin.lambda.LambdaClient` — authenticated HTTP client for the Lambda Cloud REST API (`/api/v1/...`).
+- `io.kestra.plugin.lambda.gpu.CapacityTrigger` — polling trigger (`PollingTriggerInterface`) for GPU instance type availability.
 
 ### Project Structure
 
 ```
-plugin-template/
-├── src/main/java/io/kestra/plugin/templates/
-├── src/test/java/io/kestra/plugin/templates/
+plugin-lambda/
+├── src/main/java/io/kestra/plugin/lambda/
+├── src/main/resources/
+│   ├── doc/io.kestra.plugin.lambda.md
+│   ├── icons/
+│   └── metadata/
+├── src/test/java/io/kestra/plugin/lambda/
 ├── build.gradle
 └── README.md
 ```
 
-## Local rules
+## Build & Test
 
-- Base the wording on the implemented packages and classes, not on template README text.
+All unit tests run hermetically offline using WireMock (`@KestraTest` + `WireMockRuntimeInfo`).
+
+```bash
+./gradlew lintPluginDocs test shadowJar --console=plain
+```
+
+## Local Rules
+
+- Keep all credentials (`apiKey`) annotated with `@ToString.Exclude`, `@EqualsAndHashCode.Exclude`, and `@PluginProperty(group = "connection", secret = true)`.
+- Declare dynamic task/trigger properties as `Property<T>` and render via `runContext.render(...)`.
+- Use Java 17 text blocks (`"""..."""`) for `@Schema(description = ...)` annotations and keep `lintPluginDocs` passing with 0 errors.
 
 ## References
 

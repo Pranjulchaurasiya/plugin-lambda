@@ -1,0 +1,8 @@
+group: io.kestra.plugin.lambda.volumes
+name: "volumes"
+title: "Volumes"
+description: "Tasks to create, list, and delete Lambda GPU Cloud persistent filesystems."
+body: ""
+videos: []
+createdBy: "Kestra Core Team"
+managedBy: "Kestra Core Team"
