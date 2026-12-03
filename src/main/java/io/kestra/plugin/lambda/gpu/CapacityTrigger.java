@@ -13,13 +13,11 @@ import io.kestra.core.models.triggers.TriggerContext;
 import io.kestra.core.models.triggers.TriggerOutput;
 import io.kestra.core.models.triggers.TriggerService;
 import io.kestra.core.runners.RunContext;
-import io.kestra.core.storages.kv.KVEntry;
 import io.kestra.core.storages.kv.KVMetadata;
 import io.kestra.core.storages.kv.KVStore;
-import io.kestra.core.storages.kv.KVValue;
 import io.kestra.core.storages.kv.KVValueAndMetadata;
+import io.kestra.plugin.lambda.AbstractLambdaTask;
 import io.kestra.plugin.lambda.LambdaClient;
-import io.kestra.plugin.lambda.models.LambdaModels.InstanceTypeAvailability;
 import io.kestra.plugin.lambda.models.LambdaModels.Region;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
@@ -30,13 +28,12 @@ import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 @SuperBuilder
 @ToString
@@ -74,6 +71,8 @@ import java.util.Set;
     }
 )
 public class CapacityTrigger extends AbstractTrigger implements PollingTriggerInterface, TriggerOutput<CapacityTrigger.Output> {
+    private static final Pattern KV_SAFE = Pattern.compile("[A-Za-z0-9._-]+");
+
     @Builder.Default
     private final Duration interval = Duration.ofMinutes(2);
 
@@ -94,7 +93,8 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
     @Schema(
         title = "Lambda Cloud API base URL",
         description = """
-            Base URL for the Lambda Cloud REST API v1. Override only when targeting a mock or custom endpoint.
+            Base URL for the Lambda Cloud REST API v1. Defaults to `https://cloud.lambda.ai/api/v1`.
+            Only https URLs on lambda.ai are accepted.
             """
     )
     private Property<String> apiUrl = Property.ofValue(LambdaClient.DEFAULT_API_URL);
@@ -119,48 +119,44 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
     private Property<List<String>> regions;
 
     protected LambdaClient createClient(RunContext runContext) throws IllegalVariableEvaluationException {
-        String renderedKey = runContext.render(this.apiKey).as(String.class).orElseThrow();
-        String renderedUrl = runContext.render(this.apiUrl).as(String.class).orElse(LambdaClient.DEFAULT_API_URL);
-        return new LambdaClient(runContext, renderedUrl, renderedKey);
+        var rApiKey = AbstractLambdaTask.renderRequired(runContext, this.apiKey, "apiKey");
+        var rApiUrl = runContext.render(this.apiUrl).as(String.class).orElse(LambdaClient.DEFAULT_API_URL);
+        return new LambdaClient(runContext, rApiUrl, rApiKey);
     }
 
     @Override
     public Optional<Execution> evaluate(ConditionContext conditionContext, TriggerContext context) throws Exception {
-        RunContext runContext = conditionContext.getRunContext();
-        String targetType = runContext.render(this.instanceType).as(String.class).orElseThrow();
-        List<String> allowedRegions = this.regions != null ? runContext.render(this.regions).asList(String.class) : List.of();
+        var runContext = conditionContext.getRunContext();
+        var rInstanceType = AbstractLambdaTask.renderRequired(runContext, this.instanceType, "instanceType");
+        if (!KV_SAFE.matcher(rInstanceType).matches()) {
+            throw new IllegalArgumentException("instanceType may only contain letters, digits, '.', '_' and '-': " + rInstanceType);
+        }
+        var rRegions = runContext.render(this.regions).asList(String.class);
 
-        List<String> availableRegions;
+        List<String> availableRegions = List.of();
         Integer priceCents = null;
 
-        try (LambdaClient client = createClient(runContext)) {
-            List<InstanceTypeAvailability> allTypes = client.listInstanceTypes();
-            Optional<InstanceTypeAvailability> match = allTypes.stream()
-                .filter(it -> it.getInstanceType() != null && targetType.equals(it.getInstanceType().getName()))
+        try (var client = createClient(runContext)) {
+            var match = client.listInstanceTypes().stream()
+                .filter(it -> it.getInstanceType() != null && rInstanceType.equals(it.getInstanceType().getName()))
                 .findFirst();
 
-            if (match.isEmpty()) {
-                availableRegions = List.of();
-            } else {
-                InstanceTypeAvailability availability = match.get();
+            if (match.isPresent()) {
+                var availability = match.get();
                 priceCents = availability.getInstanceType().getPriceCentsPerHour();
                 availableRegions = Optional.ofNullable(availability.getRegionsWithCapacityAvailable()).orElse(List.of())
                     .stream()
                     .map(Region::getName)
-                    .filter(r -> allowedRegions.isEmpty() || allowedRegions.contains(r))
+                    .filter(r -> rRegions.isEmpty() || rRegions.contains(r))
                     .toList();
             }
         }
 
-        String watermarkKey = "lambda_capacity_"
-            + URLEncoder.encode(context.getFlowId(), StandardCharsets.UTF_8) + "_"
-            + URLEncoder.encode(this.getId(), StandardCharsets.UTF_8) + "_"
-            + URLEncoder.encode(targetType, StandardCharsets.UTF_8);
-
-        KVStore kv = runContext.namespaceKv(context.getNamespace());
-        Set<String> previousRegions = readWatermark(kv, watermarkKey, runContext.logger());
-        String currentJoined = String.join(",", availableRegions);
-        Set<String> currentRegions = new LinkedHashSet<>(availableRegions);
+        var watermarkKey = watermarkKey(context.getFlowId(), this.getId(), rInstanceType);
+        var kv = runContext.namespaceKv(context.getNamespace());
+        var previousRegions = readWatermark(kv, watermarkKey);
+        var currentJoined = String.join(",", availableRegions);
+        var currentRegions = new LinkedHashSet<>(availableRegions);
 
         if (availableRegions.isEmpty()) {
             if (!previousRegions.isEmpty()) {
@@ -169,7 +165,7 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
             return Optional.empty();
         }
 
-        boolean hasNewCapacity = currentRegions.stream().anyMatch(r -> !previousRegions.contains(r));
+        var hasNewCapacity = currentRegions.stream().anyMatch(r -> !previousRegions.contains(r));
         if (!hasNewCapacity) {
             if (!currentRegions.equals(previousRegions)) {
                 kv.put(watermarkKey, new KVValueAndMetadata(new KVMetadata(null, (Duration) null), currentJoined));
@@ -178,14 +174,14 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
         }
 
         kv.put(watermarkKey, new KVValueAndMetadata(new KVMetadata(null, (Duration) null), currentJoined));
-        runContext.logger().info("Lambda capacity available for {} in regions {}", targetType, availableRegions);
+        runContext.logger().info("Lambda capacity available for {} in regions {}", rInstanceType, availableRegions);
 
-        Execution execution = TriggerService.generateExecution(
+        var execution = TriggerService.generateExecution(
             this,
             conditionContext,
             context,
             Output.builder()
-                .instanceType(targetType)
+                .instanceType(rInstanceType)
                 .regions(availableRegions)
                 .priceCentsPerHour(priceCents)
                 .build()
@@ -193,25 +189,25 @@ public class CapacityTrigger extends AbstractTrigger implements PollingTriggerIn
         return Optional.of(execution);
     }
 
-    private static Set<String> readWatermark(KVStore kv, String key, org.slf4j.Logger logger) {
-        try {
-            Optional<KVEntry> entry = kv.get(key);
-            if (entry.isEmpty()) {
-                return Set.of();
-            }
-            Optional<KVValue> value = kv.getValue(key);
-            if (value.isEmpty() || value.get().value() == null) {
-                return Set.of();
-            }
-            String raw = value.get().value().toString().trim();
-            if (raw.isEmpty()) {
-                return Set.of();
-            }
-            return new LinkedHashSet<>(List.of(raw.split(",")));
-        } catch (Exception e) {
-            logger.warn("Failed to read Lambda capacity watermark for key '{}': {}", key, e.getMessage());
+    // Length-prefixed so that different (flowId, triggerId, instanceType) tuples can never produce the same key
+    static String watermarkKey(String flowId, String triggerId, String instanceType) {
+        return "lambda_capacity_"
+            + flowId.length() + "_" + flowId + "_"
+            + triggerId.length() + "_" + triggerId + "_"
+            + instanceType.length() + "_" + instanceType;
+    }
+
+    // KV failures propagate so the poll fails and is retried, instead of re-firing on an assumed empty state
+    private static Set<String> readWatermark(KVStore kv, String key) throws Exception {
+        var value = kv.getValue(key);
+        if (value.isEmpty() || value.get().value() == null) {
             return Set.of();
         }
+        var raw = value.get().value().toString().trim();
+        if (raw.isEmpty()) {
+            return Set.of();
+        }
+        return new LinkedHashSet<>(List.of(raw.split(",")));
     }
 
     @Builder

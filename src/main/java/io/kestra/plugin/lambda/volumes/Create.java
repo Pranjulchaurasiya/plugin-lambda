@@ -7,7 +7,6 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.lambda.AbstractLambdaTask;
-import io.kestra.plugin.lambda.LambdaClient;
 import io.kestra.plugin.lambda.models.LambdaModels.CreateFilesystemRequest;
 import io.kestra.plugin.lambda.models.LambdaModels.Filesystem;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -72,14 +71,14 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        String renderedName = runContext.render(this.name).as(String.class).orElseThrow();
-        String renderedRegion = runContext.render(this.region).as(String.class).orElseThrow();
+        var rName = renderRequired(runContext, this.name, "name");
+        var rRegion = renderRequired(runContext, this.region, "region");
 
-        try (LambdaClient client = createClient(runContext)) {
-            Filesystem fs = client.createFilesystem(
+        try (var client = createClient(runContext)) {
+            var fs = client.createFilesystem(
                 CreateFilesystemRequest.builder()
-                    .name(renderedName)
-                    .region(renderedRegion)
+                    .name(rName)
+                    .region(rRegion)
                     .build()
             );
             runContext.logger().info("Created Lambda filesystem '{}' ({})", fs.getName(), fs.getId());

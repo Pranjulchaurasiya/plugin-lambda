@@ -12,9 +12,6 @@ import lombok.extern.jackson.Jacksonized;
 
 import java.util.List;
 
-/**
- * Data models matching the Lambda Cloud REST API v1 schemas.
- */
 public final class LambdaModels {
     private LambdaModels() {
     }

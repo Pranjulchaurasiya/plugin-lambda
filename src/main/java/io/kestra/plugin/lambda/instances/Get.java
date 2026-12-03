@@ -7,8 +7,6 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.lambda.AbstractLambdaTask;
-import io.kestra.plugin.lambda.LambdaClient;
-import io.kestra.plugin.lambda.models.LambdaModels.Instance;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import lombok.Builder;
@@ -60,14 +58,13 @@ public class Get extends AbstractLambdaTask implements RunnableTask<Get.Output> 
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        String renderedInstanceId = runContext.render(this.instanceId).as(String.class).orElseThrow();
-        try (LambdaClient client = createClient(runContext)) {
-            Instance instance = client.getInstance(renderedInstanceId);
+        var rInstanceId = renderRequired(runContext, this.instanceId, "instanceId");
+        try (var client = createClient(runContext)) {
+            var instance = client.getInstance(rInstanceId);
             return Output.builder()
                 .id(instance.getId())
                 .status(instance.getStatus())
                 .ip(instance.getIp())
-                .instance(instance)
                 .build();
         }
     }
@@ -83,8 +80,5 @@ public class Get extends AbstractLambdaTask implements RunnableTask<Get.Output> 
 
         @Schema(title = "Public IPv4 address")
         private final String ip;
-
-        @Schema(title = "Full instance details")
-        private final Instance instance;
     }
 }

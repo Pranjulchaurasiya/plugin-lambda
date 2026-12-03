@@ -9,6 +9,7 @@ import io.kestra.core.models.flows.Flow;
 import io.kestra.core.models.property.Property;
 import io.kestra.core.models.triggers.TriggerContext;
 import io.kestra.core.runners.RunContextFactory;
+import io.kestra.core.utils.IdUtils;
 import io.kestra.core.utils.TestsUtils;
 import io.kestra.plugin.lambda.gpu.CapacityTrigger;
 import jakarta.inject.Inject;
@@ -82,7 +83,7 @@ class LambdaResourcesAndTriggerTest {
         var runContext = runContextFactory.of();
 
         var created = io.kestra.plugin.lambda.volumes.Create.builder()
-            .id("create_fs")
+            .id("create_fs_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("shared-datasets"))
@@ -93,7 +94,7 @@ class LambdaResourcesAndTriggerTest {
         assertThat(created.getFilesystem().getMountPoint(), is("/lambda/nfs/shared-datasets"));
 
         var listed = io.kestra.plugin.lambda.volumes.List.builder()
-            .id("list_fs")
+            .id("list_fs_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .build()
@@ -101,7 +102,7 @@ class LambdaResourcesAndTriggerTest {
         assertThat(listed.getSize(), is(1));
 
         io.kestra.plugin.lambda.volumes.Delete.builder()
-            .id("del_fs")
+            .id("del_fs_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .filesystemId(Property.ofValue("fs-123"))
@@ -144,7 +145,7 @@ class LambdaResourcesAndTriggerTest {
         var runContext = runContextFactory.of();
 
         var created = io.kestra.plugin.lambda.sshkeys.Create.builder()
-            .id("create_key")
+            .id("create_key_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("ci-key"))
@@ -154,7 +155,7 @@ class LambdaResourcesAndTriggerTest {
         assertThat(created.getId(), is("key-1"));
 
         var listed = io.kestra.plugin.lambda.sshkeys.List.builder()
-            .id("list_keys")
+            .id("list_keys_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .build()
@@ -162,7 +163,7 @@ class LambdaResourcesAndTriggerTest {
         assertThat(listed.getSize(), is(1));
 
         io.kestra.plugin.lambda.sshkeys.Delete.builder()
-            .id("del_key")
+            .id("del_key_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .sshKeyId(Property.ofValue("key-1"))
@@ -206,7 +207,7 @@ class LambdaResourcesAndTriggerTest {
         var runContext = runContextFactory.of();
 
         var allOut = io.kestra.plugin.lambda.gpu.List.builder()
-            .id("all_gpus")
+            .id("all_gpus_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .onlyAvailable(Property.ofValue(false))
@@ -215,7 +216,7 @@ class LambdaResourcesAndTriggerTest {
         assertThat(allOut.getSize(), is(2));
 
         var availableOut = io.kestra.plugin.lambda.gpu.List.builder()
-            .id("avail_gpus")
+            .id("avail_gpus_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .onlyAvailable(Property.ofValue(true))
@@ -263,7 +264,7 @@ class LambdaResourcesAndTriggerTest {
                     """)));
 
         var trigger = CapacityTrigger.builder()
-            .id("on_h100")
+            .id("on_h100_" + IdUtils.create())
             .type(CapacityTrigger.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
@@ -355,7 +356,7 @@ class LambdaResourcesAndTriggerTest {
                     """)));
 
         var trigger = CapacityTrigger.builder()
-            .id("on_h100_partial")
+            .id("on_h100_partial_" + IdUtils.create())
             .type(CapacityTrigger.class.getName())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
@@ -384,7 +385,7 @@ class LambdaResourcesAndTriggerTest {
     void testSshKeyBlankPublicKeyRejectedAndMissingDataRejected() throws Exception {
         var runContext = runContextFactory.of();
         assertThrows(IllegalArgumentException.class, () -> io.kestra.plugin.lambda.sshkeys.Create.builder()
-            .id("create_gen_key")
+            .id("create_gen_key_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("gen-key"))
@@ -410,12 +411,26 @@ class LambdaResourcesAndTriggerTest {
                 .withBody("{}")));
 
         assertThrows(IllegalStateException.class, () -> io.kestra.plugin.lambda.volumes.Create.builder()
-            .id("create_fs_empty")
+            .id("create_fs_empty_" + IdUtils.create())
             .apiKey(Property.ofValue("test-key"))
             .apiUrl(Property.ofValue(apiUrl))
             .name(Property.ofValue("fs"))
             .region(Property.ofValue("us-west-1"))
             .build()
             .run(runContext));
+    }
+
+    @Test
+    void testCapacityTriggerRejectsUnsafeInstanceType() throws Exception {
+        var trigger = CapacityTrigger.builder()
+            .id("on_bad_type_" + IdUtils.create())
+            .type(CapacityTrigger.class.getName())
+            .apiKey(Property.ofValue("test-key"))
+            .apiUrl(Property.ofValue(apiUrl))
+            .instanceType(Property.ofValue("gpu 1x/h100"))
+            .build();
+
+        var context = TestsUtils.mockTrigger(runContextFactory, trigger);
+        assertThrows(IllegalArgumentException.class, () -> trigger.evaluate(context.getKey(), context.getValue()));
     }
 }

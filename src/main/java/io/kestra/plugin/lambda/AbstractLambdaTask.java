@@ -14,9 +14,6 @@ import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
 
-/**
- * Shared base task providing Lambda GPU Cloud API authentication and client construction.
- */
 @SuperBuilder
 @ToString
 @EqualsAndHashCode
@@ -31,6 +28,7 @@ public abstract class AbstractLambdaTask extends Task {
         title = "Lambda Cloud API key",
         description = """
             The API key used to authenticate against the Lambda GPU Cloud REST API.
+            Store it as a secret and reference it with `{{ secret('LAMBDA_API_KEY') }}`.
             """
     )
     private Property<String> apiKey;
@@ -40,14 +38,22 @@ public abstract class AbstractLambdaTask extends Task {
     @Schema(
         title = "Lambda Cloud API base URL",
         description = """
-            Base URL for the Lambda Cloud REST API v1. Only https URLs on lambda.ai are accepted.
+            Base URL for the Lambda Cloud REST API v1. Defaults to `https://cloud.lambda.ai/api/v1`.
+            Only https URLs on lambda.ai are accepted.
             """
     )
     private Property<String> apiUrl = Property.ofValue(LambdaClient.DEFAULT_API_URL);
 
     protected LambdaClient createClient(RunContext runContext) throws IllegalVariableEvaluationException {
-        String renderedKey = runContext.render(this.apiKey).as(String.class).orElseThrow();
-        String renderedUrl = runContext.render(this.apiUrl).as(String.class).orElse(LambdaClient.DEFAULT_API_URL);
-        return new LambdaClient(runContext, renderedUrl, renderedKey);
+        var rApiKey = renderRequired(runContext, this.apiKey, "apiKey");
+        var rApiUrl = runContext.render(this.apiUrl).as(String.class).orElse(LambdaClient.DEFAULT_API_URL);
+        return new LambdaClient(runContext, rApiUrl, rApiKey);
+    }
+
+    public static String renderRequired(RunContext runContext, Property<String> property, String name)
+        throws IllegalVariableEvaluationException {
+        return runContext.render(property).as(String.class)
+            .filter(value -> !value.isBlank())
+            .orElseThrow(() -> new IllegalArgumentException(name + " is required and rendered to an empty value"));
     }
 }

@@ -11,18 +11,23 @@ import io.kestra.plugin.lambda.LambdaClient;
 import io.kestra.plugin.lambda.models.LambdaModels.Instance;
 import io.kestra.plugin.lambda.models.LambdaModels.LaunchRequest;
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotNull;
+import lombok.AccessLevel;
 import lombok.Builder;
 import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.ToString;
 import lombok.experimental.SuperBuilder;
+import org.slf4j.Logger;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @SuperBuilder
 @ToString(callSuper = true)
@@ -33,12 +38,13 @@ import java.util.List;
     title = "Launch a Lambda GPU Cloud instance",
     description = """
         Launches one or more on-demand GPU instances on Lambda Cloud and optionally waits until the primary instance reaches the target status.
+        If the wait fails (timeout, `terminated` status, API error) or the execution is killed, the launched instances are terminated so they do not keep billing.
         """
 )
 @Plugin(
     examples = {
         @Example(
-            title = "Launch a GPU instance and wait until active",
+            title = "Launch a GPU instance, wait until active, and always terminate it",
             full = true,
             code = """
                 id: lambda_launch
@@ -57,11 +63,19 @@ import java.util.List;
                   - id: log_ip
                     type: io.kestra.plugin.core.log.Log
                     message: "Instance {{ outputs.launch.id }} at {{ outputs.launch.ip }}"
+
+                finally:
+                  - id: terminate
+                    type: io.kestra.plugin.lambda.instances.Delete
+                    apiKey: "{{ secret('LAMBDA_API_KEY') }}"
+                    instanceId: "{{ outputs.launch.id }}"
                 """
         )
     }
 )
 public class Create extends AbstractLambdaTask implements RunnableTask<Create.Output> {
+    static final Duration MIN_POLL_INTERVAL = Duration.ofSeconds(1);
+
     @NotNull
     @PluginProperty(group = "main")
     @Schema(
@@ -111,12 +125,13 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
     private Property<String> name;
 
     @Min(1)
+    @Max(8)
     @Builder.Default
     @PluginProperty(group = "advanced")
     @Schema(
         title = "Quantity",
         description = """
-            Number of instances to launch (defaults to 1).
+            Number of instances to launch. Defaults to 1, must be between 1 and 8.
             """
     )
     private Property<Integer> quantity = Property.ofValue(1);
@@ -126,6 +141,7 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
         title = "Wait for status",
         description = """
             Optional target instance status to poll for before completing (e.g., `active`).
+            When not set, the task returns right after the launch request.
             """
     )
     private Property<String> waitForStatus;
@@ -135,7 +151,7 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
     @Schema(
         title = "Poll interval",
         description = """
-            Interval between status checks when `waitForStatus` is set.
+            Interval between status checks when `waitForStatus` is set. Defaults to `PT5S`; values below `PT1S` are raised to `PT1S`.
             """
     )
     private Property<Duration> pollInterval = Property.ofValue(Duration.ofSeconds(5));
@@ -145,88 +161,129 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
     @Schema(
         title = "Wait timeout",
         description = """
-            Maximum duration to wait for `waitForStatus` before failing.
+            Maximum duration to wait for `waitForStatus` before terminating the launched instances and failing. Defaults to `PT10M`.
             """
     )
-    private Property<Duration> timeout = Property.ofValue(Duration.ofMinutes(10));
+    private Property<Duration> waitTimeout = Property.ofValue(Duration.ofMinutes(10));
+
+    @Getter(AccessLevel.NONE)
+    @ToString.Exclude
+    @EqualsAndHashCode.Exclude
+    private final AtomicReference<Runnable> killable = new AtomicReference<>();
+
+    @Getter(AccessLevel.NONE)
+    @ToString.Exclude
+    @EqualsAndHashCode.Exclude
+    private final AtomicBoolean isKilled = new AtomicBoolean(false);
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        String renderedType = runContext.render(this.instanceType).as(String.class).orElseThrow();
-        String renderedRegion = runContext.render(this.region).as(String.class).orElseThrow();
-        List<String> renderedKeys = runContext.render(this.sshKeyNames).asList(String.class);
-        List<String> renderedFilesystems = this.filesystems != null
-            ? runContext.render(this.filesystems).asList(String.class)
-            : null;
-        String renderedName = this.name != null ? runContext.render(this.name).as(String.class).orElse(null) : null;
-        Integer renderedQty = runContext.render(this.quantity).as(Integer.class).orElse(1);
-        String targetStatus = this.waitForStatus != null
-            ? runContext.render(this.waitForStatus).as(String.class).orElse(null)
-            : null;
+        var rInstanceType = renderRequired(runContext, this.instanceType, "instanceType");
+        var rRegion = renderRequired(runContext, this.region, "region");
+        var rSshKeyNames = runContext.render(this.sshKeyNames).asList(String.class);
+        var rFilesystems = runContext.render(this.filesystems).asList(String.class);
+        var rName = runContext.render(this.name).as(String.class).orElse(null);
+        var rQuantity = runContext.render(this.quantity).as(Integer.class).orElse(1);
+        var rWaitForStatus = runContext.render(this.waitForStatus).as(String.class).orElse(null);
+        var rPollInterval = runContext.render(this.pollInterval).as(Duration.class).orElse(Duration.ofSeconds(5));
+        var rWaitTimeout = runContext.render(this.waitTimeout).as(Duration.class).orElse(Duration.ofMinutes(10));
+        var logger = runContext.logger();
 
-        LaunchRequest request = LaunchRequest.builder()
-            .regionName(renderedRegion)
-            .instanceTypeName(renderedType)
-            .sshKeyNames(renderedKeys)
-            .fileSystemNames(renderedFilesystems != null && !renderedFilesystems.isEmpty() ? renderedFilesystems : null)
-            .quantity(renderedQty)
-            .name(renderedName)
+        if (rPollInterval.compareTo(MIN_POLL_INTERVAL) < 0) {
+            logger.warn("pollInterval {} is below the {} minimum, using {}", rPollInterval, MIN_POLL_INTERVAL, MIN_POLL_INTERVAL);
+            rPollInterval = MIN_POLL_INTERVAL;
+        }
+
+        var request = LaunchRequest.builder()
+            .regionName(rRegion)
+            .instanceTypeName(rInstanceType)
+            .sshKeyNames(rSshKeyNames)
+            .fileSystemNames(rFilesystems.isEmpty() ? null : rFilesystems)
+            .quantity(rQuantity)
+            .name(rName)
             .build();
 
-        try (LambdaClient client = createClient(runContext)) {
-            List<String> instanceIds = client.launchInstance(request);
-            String primaryId = instanceIds.isEmpty() ? null : instanceIds.getFirst();
-            Instance instance = null;
-            if (primaryId != null) {
-                try {
-                    instance = client.getInstance(primaryId);
-                } catch (IllegalArgumentException e) {
-                    if (e.getMessage() == null || !e.getMessage().contains("HTTP 404")) {
-                        throw e;
-                    }
-                    runContext.logger().debug("Launched instance {} not yet queryable: {}", primaryId, e.getMessage());
-                }
+        try (var client = createClient(runContext)) {
+            var instanceIds = client.launchInstance(request);
+            logger.info("Launched Lambda instance(s): {}", instanceIds);
+            if (instanceIds.isEmpty()) {
+                return Output.builder().instanceIds(instanceIds).build();
             }
 
-            if (primaryId != null && targetStatus != null && !targetStatus.isBlank()) {
-                Duration interval = runContext.render(this.pollInterval).as(Duration.class).orElse(Duration.ofSeconds(5));
-                Duration maxWait = runContext.render(this.timeout).as(Duration.class).orElse(Duration.ofMinutes(10));
-                Instant deadline = Instant.now().plus(maxWait);
-
-                while (instance == null || !targetStatus.equalsIgnoreCase(instance.getStatus())) {
-                    if (instance != null && "terminated".equalsIgnoreCase(instance.getStatus())) {
-                        throw new IllegalStateException("Instance " + primaryId + " entered terminated state while waiting for " + targetStatus);
-                    }
-                    long remainingMs = Duration.between(Instant.now(), deadline).toMillis();
-                    if (remainingMs <= 0) {
-                        throw new IllegalStateException("Timed out waiting for instance " + primaryId + " to reach status " + targetStatus);
-                    }
-                    long sleepMs = Math.min(Math.max(50L, interval.toMillis()), remainingMs);
-                    try {
-                        Thread.sleep(sleepMs);
-                    } catch (InterruptedException e) {
-                        Thread.currentThread().interrupt();
-                        throw new IllegalStateException("Interrupted while waiting for instance " + primaryId + " to reach status " + targetStatus, e);
-                    }
-                    try {
-                        instance = client.getInstance(primaryId);
-                    } catch (IllegalArgumentException e) {
-                        if (e.getMessage() == null || !e.getMessage().contains("HTTP 404")) {
-                            throw e;
-                        }
-                        instance = null;
-                    }
-                }
+            killable.set(() -> terminateQuietly(client, instanceIds, logger));
+            if (isKilled.get()) {
+                terminateQuietly(client, instanceIds, logger);
+                throw new IllegalStateException("Task was killed; terminated launched instance(s) " + instanceIds);
             }
 
-            runContext.logger().info("Launched Lambda instance(s): {}", instanceIds);
-            return Output.builder()
-                .id(primaryId)
-                .instanceIds(instanceIds)
-                .status(instance != null ? instance.getStatus() : null)
-                .ip(instance != null ? instance.getIp() : null)
-                .instance(instance)
-                .build();
+            var primaryId = instanceIds.getFirst();
+            try {
+                var instance = client.findInstance(primaryId).orElse(null);
+                if (rWaitForStatus != null && !rWaitForStatus.isBlank()) {
+                    instance = waitForStatus(client, primaryId, rWaitForStatus, rPollInterval, rWaitTimeout);
+                }
+                return Output.builder()
+                    .id(primaryId)
+                    .instanceIds(instanceIds)
+                    .status(instance != null ? instance.getStatus() : null)
+                    .ip(instance != null ? instance.getIp() : null)
+                    .build();
+            } catch (Exception e) {
+                if (!isKilled.get()) {
+                    terminateQuietly(client, instanceIds, logger);
+                }
+                throw new IllegalStateException(
+                    "Failed after launching Lambda instance(s) " + instanceIds + "; they were terminated: " + e.getMessage(), e
+                );
+            } finally {
+                killable.set(null);
+            }
+        }
+    }
+
+    private Instance waitForStatus(LambdaClient client, String primaryId, String targetStatus, Duration interval, Duration maxWait)
+        throws Exception {
+        var deadline = Instant.now().plus(maxWait);
+        var instance = client.findInstance(primaryId).orElse(null);
+
+        while (instance == null || !targetStatus.equalsIgnoreCase(instance.getStatus())) {
+            if (isKilled.get()) {
+                throw new IllegalStateException("Task was killed while waiting for instance " + primaryId);
+            }
+            if (instance != null && "terminated".equalsIgnoreCase(instance.getStatus())) {
+                throw new IllegalStateException("Instance " + primaryId + " entered terminated state while waiting for " + targetStatus);
+            }
+            var remainingMs = Duration.between(Instant.now(), deadline).toMillis();
+            if (remainingMs <= 0) {
+                throw new IllegalStateException("Timed out waiting for instance " + primaryId + " to reach status " + targetStatus);
+            }
+            try {
+                Thread.sleep(Math.min(interval.toMillis(), remainingMs));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for instance " + primaryId + " to reach status " + targetStatus, e);
+            }
+            instance = client.findInstance(primaryId).orElse(null);
+        }
+        return instance;
+    }
+
+    private static void terminateQuietly(LambdaClient client, List<String> instanceIds, Logger logger) {
+        try {
+            client.terminateInstances(instanceIds);
+            logger.warn("Terminated Lambda instance(s) {} after a failed or killed launch", instanceIds);
+        } catch (Exception e) {
+            logger.error("Could not terminate Lambda instance(s) {}; terminate them manually: {}", instanceIds, e.getMessage(), e);
+        }
+    }
+
+    @Override
+    public void kill() {
+        if (isKilled.compareAndSet(false, true)) {
+            var terminate = killable.getAndSet(null);
+            if (terminate != null) {
+                terminate.run();
+            }
         }
     }
 
@@ -244,8 +301,5 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
 
         @Schema(title = "Public IPv4 address of the primary instance")
         private final String ip;
-
-        @Schema(title = "Full primary instance details")
-        private final Instance instance;
     }
 }

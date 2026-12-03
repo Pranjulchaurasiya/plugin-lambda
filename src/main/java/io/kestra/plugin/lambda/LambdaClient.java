@@ -5,7 +5,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.kestra.core.exceptions.IllegalVariableEvaluationException;
 import io.kestra.core.http.HttpRequest;
-import io.kestra.core.http.HttpResponse;
 import io.kestra.core.http.client.HttpClient;
 import io.kestra.core.http.client.HttpClientException;
 import io.kestra.core.http.client.HttpClientResponseException;
@@ -22,14 +21,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
-/**
- * Lightweight HTTP client for the Lambda Cloud REST API v1 backed by Kestra's {@link HttpClient}.
- */
 public class LambdaClient implements Closeable {
     public static final String DEFAULT_API_URL = "https://cloud.lambda.ai/api/v1";
 
-    /** JVM property (set by the Kestra operator, not by flows) that lifts the apiUrl restriction, for mocks and tests. */
+    // JVM property set by the Kestra operator (never by flows) that lifts the apiUrl restriction, for mocks and tests
     static final String ALLOW_CUSTOM_API_URL_PROPERTY = "io.kestra.plugin.lambda.allowCustomApiUrl";
 
     private static final ObjectMapper MAPPER = JacksonMapper.ofJson();
@@ -40,9 +37,9 @@ public class LambdaClient implements Closeable {
 
     public LambdaClient(RunContext runContext, String apiUrl, String apiKey) throws IllegalVariableEvaluationException {
         if (apiKey == null || apiKey.isBlank()) {
-            throw new IllegalArgumentException("Lambda Cloud apiKey must not be blank");
+            throw new IllegalArgumentException("apiKey is required: set it to {{ secret('LAMBDA_API_KEY') }}");
         }
-        String normalizedBase = (apiUrl == null || apiUrl.isBlank() ? DEFAULT_API_URL : apiUrl.trim())
+        var normalizedBase = (apiUrl == null || apiUrl.isBlank() ? DEFAULT_API_URL : apiUrl.trim())
             .replaceAll("/+$", "");
         validateApiUrl(normalizedBase, Boolean.getBoolean(ALLOW_CUSTOM_API_URL_PROPERTY));
         this.baseUrl = normalizedBase;
@@ -53,10 +50,8 @@ public class LambdaClient implements Closeable {
             .build();
     }
 
-    /**
-     * The API key is sent to apiUrl, and flows can set it: only https on lambda.ai is accepted
-     * unless the operator opts in with {@link #ALLOW_CUSTOM_API_URL_PROPERTY}.
-     */
+    // The API key is sent to apiUrl and flows can set it, so only https on lambda.ai is accepted
+    // unless the operator opts in with ALLOW_CUSTOM_API_URL_PROPERTY.
     static void validateApiUrl(String apiUrl, boolean allowCustom) {
         if (allowCustom) {
             return;
@@ -67,8 +62,8 @@ public class LambdaClient implements Closeable {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("Lambda Cloud apiUrl is not a valid URL");
         }
-        String host = uri.getHost();
-        boolean ok = "https".equalsIgnoreCase(uri.getScheme())
+        var host = uri.getHost();
+        var ok = "https".equalsIgnoreCase(uri.getScheme())
             && uri.getUserInfo() == null
             && host != null
             && (host.equalsIgnoreCase("lambda.ai") || host.toLowerCase().endsWith(".lambda.ai"));
@@ -78,7 +73,7 @@ public class LambdaClient implements Closeable {
     }
 
     public List<String> launchInstance(LaunchRequest request) throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("POST", "/instance-operations/launch", request).path("data");
+        var data = executeJson("POST", "/instance-operations/launch", request).path("data");
         if (data.has("instance_ids") && data.get("instance_ids").isArray()) {
             return MAPPER.convertValue(data.get("instance_ids"), new TypeReference<>() {});
         }
@@ -89,15 +84,27 @@ public class LambdaClient implements Closeable {
     }
 
     public Instance getInstance(String instanceId) throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("GET", "/instances/" + encodePathSegment(instanceId, "instanceId"), null).path("data");
+        var data = executeJson("GET", "/instances/" + encodePathSegment(instanceId, "instanceId"), null).path("data");
         if (data.isMissingNode() || data.isNull()) {
             throw new IllegalStateException("Unexpected Lambda getInstance response: missing 'data'");
         }
         return MAPPER.treeToValue(data, Instance.class);
     }
 
+    // Like getInstance, but an instance that is not (yet) visible returns empty instead of failing
+    public Optional<Instance> findInstance(String instanceId) throws IOException, HttpClientException, IllegalVariableEvaluationException {
+        try {
+            return Optional.of(getInstance(instanceId));
+        } catch (LambdaApiException e) {
+            if (e.isNotFound()) {
+                return Optional.empty();
+            }
+            throw e;
+        }
+    }
+
     public List<Instance> listInstances() throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("GET", "/instances", null).path("data");
+        var data = executeJson("GET", "/instances", null).path("data");
         if (!data.isArray()) {
             return List.of();
         }
@@ -105,7 +112,7 @@ public class LambdaClient implements Closeable {
     }
 
     public List<Instance> restartInstances(List<String> instanceIds) throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("POST", "/instance-operations/restart", Map.of("instance_ids", instanceIds))
+        var data = executeJson("POST", "/instance-operations/restart", Map.of("instance_ids", instanceIds))
             .path("data")
             .path("restarted_instances");
         if (!data.isArray()) {
@@ -115,7 +122,7 @@ public class LambdaClient implements Closeable {
     }
 
     public List<Instance> terminateInstances(List<String> instanceIds) throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("POST", "/instance-operations/terminate", Map.of("instance_ids", instanceIds))
+        var data = executeJson("POST", "/instance-operations/terminate", Map.of("instance_ids", instanceIds))
             .path("data")
             .path("terminated_instances");
         if (!data.isArray()) {
@@ -124,8 +131,10 @@ public class LambdaClient implements Closeable {
         return MAPPER.convertValue(data, new TypeReference<>() {});
     }
 
+    // Paths follow the Lambda Cloud OpenAPI spec (v1.10.0): GET/POST /filesystems and DELETE /filesystems/{id}.
+    // The hyphenated GET /file-systems is deprecated there in favor of GET /filesystems.
     public Filesystem createFilesystem(CreateFilesystemRequest request) throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("POST", "/filesystems", request).path("data");
+        var data = executeJson("POST", "/filesystems", request).path("data");
         if (data.isMissingNode() || data.isNull()) {
             throw new IllegalStateException("Unexpected Lambda createFilesystem response: missing 'data'");
         }
@@ -133,7 +142,7 @@ public class LambdaClient implements Closeable {
     }
 
     public List<Filesystem> listFilesystems() throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("GET", "/filesystems", null).path("data");
+        var data = executeJson("GET", "/filesystems", null).path("data");
         if (!data.isArray()) {
             return List.of();
         }
@@ -145,7 +154,7 @@ public class LambdaClient implements Closeable {
     }
 
     public List<SshKey> listSshKeys() throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("GET", "/ssh-keys", null).path("data");
+        var data = executeJson("GET", "/ssh-keys", null).path("data");
         if (!data.isArray()) {
             return List.of();
         }
@@ -153,7 +162,7 @@ public class LambdaClient implements Closeable {
     }
 
     public SshKey createSshKey(CreateSshKeyRequest request) throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("POST", "/ssh-keys", request).path("data");
+        var data = executeJson("POST", "/ssh-keys", request).path("data");
         if (data.isMissingNode() || data.isNull()) {
             throw new IllegalStateException("Unexpected Lambda createSshKey response: missing 'data'");
         }
@@ -165,10 +174,10 @@ public class LambdaClient implements Closeable {
     }
 
     public List<InstanceTypeAvailability> listInstanceTypes() throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        JsonNode data = executeJson("GET", "/instance-types", null).path("data");
-        List<InstanceTypeAvailability> results = new ArrayList<>();
+        var data = executeJson("GET", "/instance-types", null).path("data");
+        var results = new ArrayList<InstanceTypeAvailability>();
         if (data.isArray()) {
-            for (JsonNode item : data) {
+            for (var item : data) {
                 results.add(MAPPER.treeToValue(item, InstanceTypeAvailability.class));
             }
         } else if (data.isObject()) {
@@ -186,21 +195,21 @@ public class LambdaClient implements Closeable {
 
     private JsonNode executeJson(String method, String path, Object body)
         throws IOException, HttpClientException, IllegalVariableEvaluationException {
-        HttpRequest.HttpRequestBuilder builder = HttpRequest.builder()
+        var builder = HttpRequest.builder()
             .method(method)
             .uri(URI.create(baseUrl + path))
             .addHeader("Authorization", "Bearer " + apiKey)
             .addHeader("Accept", "application/json");
 
         if (body != null) {
-            byte[] jsonBytes = MAPPER.writeValueAsBytes(body);
+            var jsonBytes = MAPPER.writeValueAsBytes(body);
             builder.addHeader("Content-Type", "application/json");
             builder.body(HttpRequest.ByteArrayRequestBody.builder().content(jsonBytes).build());
         }
 
         try {
-            HttpResponse<String> response = httpClient.request(builder.build(), String.class);
-            String rawBody = response.getBody();
+            var response = httpClient.request(builder.build(), String.class);
+            var rawBody = response.getBody();
             if (rawBody == null || rawBody.isBlank()) {
                 return MAPPER.createObjectNode();
             }
@@ -210,35 +219,24 @@ public class LambdaClient implements Closeable {
         }
     }
 
-    private RuntimeException translateHttpException(HttpClientResponseException e) {
+    private LambdaApiException translateHttpException(HttpClientResponseException e) {
         var response = e.getResponse();
-        int statusCode = response != null && response.getStatus() != null ? response.getStatus().getCode() : 0;
-        String errorBody = switch (response != null ? response.getBody() : null) {
+        var statusCode = response != null && response.getStatus() != null ? response.getStatus().getCode() : 0;
+        var errorBody = switch (response != null ? response.getBody() : null) {
             case byte[] bytes -> new String(bytes, StandardCharsets.UTF_8);
             case Object obj -> obj.toString();
             case null -> "";
         };
 
-        if (statusCode == 401 || statusCode == 403) {
-            return new IllegalStateException(
-                "Lambda Cloud authentication/authorization failed (HTTP " + statusCode + "). Response: " + errorBody, e
-            );
-        }
-        if (statusCode == 400 || statusCode == 404) {
-            return new IllegalArgumentException(
-                "Lambda Cloud invalid request or resource not found (HTTP " + statusCode + "). Response: " + errorBody, e
-            );
-        }
-        if (statusCode == 409) {
-            return new IllegalStateException(
-                "Lambda Cloud conflict (HTTP 409). Response: " + errorBody, e
-            );
-        }
-        return new RuntimeException(
-            "Lambda Cloud HTTP error (HTTP " + statusCode + "): " + e.getMessage()
-                + (errorBody.isEmpty() ? "" : " | Response Body: " + errorBody),
-            e
-        );
+        var message = switch (statusCode) {
+            case 401, 403 -> "Lambda Cloud authentication/authorization failed (HTTP " + statusCode + "). Response: " + errorBody;
+            case 400, 404 -> "Lambda Cloud invalid request or resource not found (HTTP " + statusCode + "). Response: " + errorBody;
+            case 409 -> "Lambda Cloud conflict (HTTP 409). Response: " + errorBody;
+            case 429 -> "Lambda Cloud rate limit exceeded (HTTP 429). Response: " + errorBody;
+            default -> "Lambda Cloud HTTP error (HTTP " + statusCode + "): " + e.getMessage()
+                + (errorBody.isEmpty() ? "" : " | Response Body: " + errorBody);
+        };
+        return new LambdaApiException(statusCode, message, e);
     }
 
     private static String encodePathSegment(String value, String fieldName) {

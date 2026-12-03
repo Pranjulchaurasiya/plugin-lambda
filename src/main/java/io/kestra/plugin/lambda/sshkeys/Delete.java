@@ -8,7 +8,6 @@ import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.models.tasks.VoidOutput;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.lambda.AbstractLambdaTask;
-import io.kestra.plugin.lambda.LambdaClient;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import lombok.EqualsAndHashCode;
@@ -59,10 +58,10 @@ public class Delete extends AbstractLambdaTask implements RunnableTask<VoidOutpu
 
     @Override
     public VoidOutput run(RunContext runContext) throws Exception {
-        String renderedKeyId = runContext.render(this.sshKeyId).as(String.class).orElseThrow();
-        try (LambdaClient client = createClient(runContext)) {
-            client.deleteSshKey(renderedKeyId);
-            runContext.logger().info("Deleted Lambda SSH key {}", renderedKeyId);
+        var rSshKeyId = renderRequired(runContext, this.sshKeyId, "sshKeyId");
+        try (var client = createClient(runContext)) {
+            client.deleteSshKey(rSshKeyId);
+            runContext.logger().info("Deleted Lambda SSH key {}", rSshKeyId);
             return null;
         }
     }

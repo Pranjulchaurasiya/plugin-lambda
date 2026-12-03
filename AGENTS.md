@@ -19,7 +19,7 @@
 
 ### Architecture
 
-Single-module Kestra plugin using Kestra's Micronaut `HttpClient` via `LambdaClient` and `AbstractLambdaTask`, with Jackson DTOs in `io.kestra.plugin.lambda.models.LambdaModels`.
+Single-module Kestra plugin using Kestra's `io.kestra.core.http.client.HttpClient` via `LambdaClient` and `AbstractLambdaTask`, with Jackson DTOs in `io.kestra.plugin.lambda.models.LambdaModels`.
 
 Source packages under `io.kestra.plugin.lambda`:
 
@@ -61,7 +61,7 @@ All unit tests run hermetically offline using WireMock (`@KestraTest` + `WireMoc
 
 - Keep all credentials (`apiKey`) annotated with `@ToString.Exclude`, `@EqualsAndHashCode.Exclude`, and `@PluginProperty(group = "connection", secret = true)`.
 - Declare dynamic task/trigger properties as `Property<T>` and render via `runContext.render(...)`.
-- Use Java 17 text blocks (`"""..."""`) for `@Schema(description = ...)` annotations and keep `lintPluginDocs` passing with 0 errors.
+- Use text blocks (`"""..."""`) for `@Schema(description = ...)` annotations and keep `lintPluginDocs` passing with 0 errors.
 
 ## References
 

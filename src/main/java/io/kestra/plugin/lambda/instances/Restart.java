@@ -7,7 +7,6 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.lambda.AbstractLambdaTask;
-import io.kestra.plugin.lambda.LambdaClient;
 import io.kestra.plugin.lambda.models.LambdaModels.Instance;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
@@ -62,10 +61,10 @@ public class Restart extends AbstractLambdaTask implements RunnableTask<Restart.
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        String renderedInstanceId = runContext.render(this.instanceId).as(String.class).orElseThrow();
-        try (LambdaClient client = createClient(runContext)) {
-            List<Instance> restarted = client.restartInstances(List.of(renderedInstanceId));
-            runContext.logger().info("Restarted Lambda instance: {}", renderedInstanceId);
+        var rInstanceId = renderRequired(runContext, this.instanceId, "instanceId");
+        try (var client = createClient(runContext)) {
+            var restarted = client.restartInstances(List.of(rInstanceId));
+            runContext.logger().info("Restarted Lambda instance: {}", rInstanceId);
             return Output.builder()
                 .restartedInstances(restarted)
                 .build();

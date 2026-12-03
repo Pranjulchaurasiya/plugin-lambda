@@ -7,9 +7,7 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.lambda.AbstractLambdaTask;
-import io.kestra.plugin.lambda.LambdaClient;
 import io.kestra.plugin.lambda.models.LambdaModels.CreateSshKeyRequest;
-import io.kestra.plugin.lambda.models.LambdaModels.SshKey;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotNull;
 import lombok.Builder;
@@ -72,19 +70,14 @@ public class Create extends AbstractLambdaTask implements RunnableTask<Create.Ou
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        String renderedName = runContext.render(this.name).as(String.class).orElseThrow();
-        String renderedPublicKey = this.publicKey != null
-            ? runContext.render(this.publicKey).as(String.class).orElse(null)
-            : null;
-        if (renderedPublicKey == null || renderedPublicKey.isBlank()) {
-            throw new IllegalArgumentException("publicKey is required: generated private keys are not returned as task outputs");
-        }
+        var rName = renderRequired(runContext, this.name, "name");
+        var rPublicKey = renderRequired(runContext, this.publicKey, "publicKey");
 
-        try (LambdaClient client = createClient(runContext)) {
-            SshKey created = client.createSshKey(
+        try (var client = createClient(runContext)) {
+            var created = client.createSshKey(
                 CreateSshKeyRequest.builder()
-                    .name(renderedName)
-                    .publicKey(renderedPublicKey)
+                    .name(rName)
+                    .publicKey(rPublicKey)
                     .build()
             );
             runContext.logger().info("Created Lambda SSH key '{}' ({})", created.getName(), created.getId());

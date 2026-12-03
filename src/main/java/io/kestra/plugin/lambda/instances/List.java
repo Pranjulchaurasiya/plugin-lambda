@@ -5,7 +5,6 @@ import io.kestra.core.models.annotations.Plugin;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.lambda.AbstractLambdaTask;
-import io.kestra.plugin.lambda.LambdaClient;
 import io.kestra.plugin.lambda.models.LambdaModels.Instance;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Builder;
@@ -46,8 +45,8 @@ import lombok.experimental.SuperBuilder;
 public class List extends AbstractLambdaTask implements RunnableTask<List.Output> {
     @Override
     public Output run(RunContext runContext) throws Exception {
-        try (LambdaClient client = createClient(runContext)) {
-            java.util.List<Instance> instances = client.listInstances();
+        try (var client = createClient(runContext)) {
+            var instances = client.listInstances();
             return Output.builder()
                 .instances(instances)
                 .size(instances.size())

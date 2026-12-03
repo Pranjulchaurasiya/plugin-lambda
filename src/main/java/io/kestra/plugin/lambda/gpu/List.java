@@ -7,7 +7,6 @@ import io.kestra.core.models.property.Property;
 import io.kestra.core.models.tasks.RunnableTask;
 import io.kestra.core.runners.RunContext;
 import io.kestra.plugin.lambda.AbstractLambdaTask;
-import io.kestra.plugin.lambda.LambdaClient;
 import io.kestra.plugin.lambda.models.LambdaModels.InstanceTypeAvailability;
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Builder;
@@ -63,10 +62,10 @@ public class List extends AbstractLambdaTask implements RunnableTask<List.Output
 
     @Override
     public Output run(RunContext runContext) throws Exception {
-        boolean filterAvailable = runContext.render(this.onlyAvailable).as(Boolean.class).orElse(false);
-        try (LambdaClient client = createClient(runContext)) {
-            java.util.List<InstanceTypeAvailability> all = client.listInstanceTypes();
-            java.util.List<InstanceTypeAvailability> filtered = filterAvailable
+        var rOnlyAvailable = runContext.render(this.onlyAvailable).as(Boolean.class).orElse(false);
+        try (var client = createClient(runContext)) {
+            var all = client.listInstanceTypes();
+            var filtered = rOnlyAvailable
                 ? all.stream()
                     .filter(it -> it.getRegionsWithCapacityAvailable() != null && !it.getRegionsWithCapacityAvailable().isEmpty())
                     .toList()
