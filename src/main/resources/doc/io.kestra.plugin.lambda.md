@@ -19,6 +19,17 @@ pluginDefaults:
 
 `apiUrl` defaults to `https://cloud.lambda.ai/api/v1`. Only https URLs on `lambda.ai` are accepted.
 
+To point the plugin at a mock or proxy endpoint, an operator can lift this check by setting `allowCustomApiUrl: true` under `kestra.plugins.configurations` in the Kestra configuration, with one entry per task or trigger type. Flows cannot set it.
+
+```yaml
+kestra:
+  plugins:
+    configurations:
+      - type: io.kestra.plugin.lambda.instances.Create
+        values:
+          allowCustomApiUrl: true
+```
+
 ## Tasks
 
 ### Instances (`io.kestra.plugin.lambda.instances`)
